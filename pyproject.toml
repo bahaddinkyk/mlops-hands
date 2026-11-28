@@ -1,0 +1,8 @@
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = [".venv", "tools", ".cache", "mlruns", "notebooks"]
+
+[tool.ruff.lint]
+# E/F: hatalar, I: import sirasi, B: olasi buglar, UP: modern Python
+select = ["E", "F", "I", "B", "UP"]

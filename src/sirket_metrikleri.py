@@ -1,9 +1,15 @@
 """Ajan sirketi metriklerini MLflow'a yazar (experiment: ajan-sirketi). Gunluk calisir."""
-import glob, json, os, time, urllib.request
+import glob
+import json
+import os
+import time
+import urllib.request
+
 import mlflow
 
 PAY = r"C:\AjanSirketi\paylasim"
-mlflow.set_tracking_uri("sqlite:///" + os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mlflow.db").replace("\\", "/"))
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+mlflow.set_tracking_uri("sqlite:///" + os.path.join(_ROOT, "mlflow.db").replace("\\", "/"))
 mlflow.set_experiment("ajan-sirketi")
 
 
@@ -27,7 +33,8 @@ with mlflow.start_run(run_name=time.strftime("%Y-%m-%d-%H%M")):
         toplam += n
     mlflow.log_metric("ders_toplam", toplam)
     mlflow.log_metric("rol_sayisi", len(roller))
-    mlflow.log_metric("yol_haritasi_olan_rol", sum(os.path.exists(os.path.join(PAY, "egitim", r, "YOL-HARITASI.md")) for r in roller))
+    yol_haritasi = sum(os.path.exists(os.path.join(PAY, "egitim", r, "YOL-HARITASI.md")) for r in roller)
+    mlflow.log_metric("yol_haritasi_olan_rol", yol_haritasi)
     mlflow.log_metric("onay_bekleyen_dosya", say(os.path.join(PAY, "ONAY-BEKLEYEN", "**", "*")) )
     mlflow.log_metric("rapor_dosyasi", say(os.path.join(PAY, "RAPOR", "*.md")))
     mlflow.log_metric("gateway_ayakta", 1 if get("http://127.0.0.1:4100/health") else 0)

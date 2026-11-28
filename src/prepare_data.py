@@ -1,7 +1,6 @@
 """Veri hazirlama: ornek veri setini indirir, train/test olarak ayirir."""
 from pathlib import Path
 
-import pandas as pd
 import yaml
 from sklearn.datasets import load_wine
 from sklearn.model_selection import train_test_split

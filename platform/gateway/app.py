@@ -245,7 +245,8 @@ async def forward(client: httpx.AsyncClient, model: str, url: str, payload: Any,
         raise HTTPException(502, "Arka uc hatasi")
     breaker.success(model)  # 4xx de arka ucun ayakta oldugunu gosterir
     if r.status_code >= 400:
-        raise HTTPException(r.status_code, r.json() if r.headers.get("content-type", "").startswith("application/json") else r.text)
+        is_json = r.headers.get("content-type", "").startswith("application/json")
+        raise HTTPException(r.status_code, r.json() if is_json else r.text)
     return r.json()
 
 
