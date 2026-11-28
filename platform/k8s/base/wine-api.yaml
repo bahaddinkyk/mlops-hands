@@ -1,0 +1,70 @@
+# Klasik ML modeli (src/serve.py) - Deployment + Service + PDB + HPA
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wine-api
+  labels: {app: wine-api, tier: model}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: wine-api}
+  template:
+    metadata:
+      labels: {app: wine-api, tier: model}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: api
+          image: mlops/wine-api:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: http, containerPort: 8000}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: wine-api
+spec:
+  selector: {app: wine-api}
+  ports:
+    - {name: http, port: 8000, targetPort: http}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: wine-api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: wine-api}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: wine-api
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: wine-api}
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 70}

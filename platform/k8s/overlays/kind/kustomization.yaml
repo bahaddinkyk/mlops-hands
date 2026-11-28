@@ -1,0 +1,16 @@
+# Yerel kind kumesi: kubectl apply -k platform\k8s\overlays\kind
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: mlops
+resources:
+  - namespace.yaml
+  - ../../base
+patches:
+  - target: {kind: Service, name: ai-gateway}
+    patch: |-
+      - op: add
+        path: /spec/type
+        value: NodePort
+      - op: add
+        path: /spec/ports/0/nodePort
+        value: 30080

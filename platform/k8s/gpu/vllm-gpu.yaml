@@ -1,0 +1,45 @@
+# vLLM: OpenAI uyumlu LLM sunucusu. SADECE GERCEK NVIDIA GPU'LU KUMEDE calisir.
+# Gateway baglantisi: LLM_BACKEND_URL=http://vllm:8000/v1 ve config'te llm.models: [Qwen/Qwen2.5-0.5B-Instruct]
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm
+  labels: {app: vllm, tier: model}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: vllm}
+  template:
+    metadata:
+      labels: {app: vllm, tier: model}
+    spec:
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:latest   # uretimde surum sabitle
+          args:
+            - --model=Qwen/Qwen2.5-0.5B-Instruct
+            - --max-model-len=4096
+            - --gpu-memory-utilization=0.85
+          ports:
+            - {name: http, containerPort: 8000}
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            initialDelaySeconds: 60
+            periodSeconds: 10
+          volumeMounts:
+            - {name: shm, mountPath: /dev/shm}
+      volumes:
+        - name: shm
+          emptyDir: {medium: Memory, sizeLimit: 2Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm
+spec:
+  selector: {app: vllm}
+  ports:
+    - {name: http, port: 8000, targetPort: http}

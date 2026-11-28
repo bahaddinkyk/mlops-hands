@@ -1,0 +1,27 @@
+# KServe icin model deposu: PVC + modeli icine kopyalamak icin gecici pod.
+#   kubectl apply -n mlops -f platform\k8s\kserve\model-store.yaml
+#   kubectl cp models\model.joblib mlops/model-store-loader:/mnt/models/wine/model.joblib
+# (Gercek kurumda bu depo S3/MinIO/ODF olur; storageUri s3://... seklinde verilir.)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: model-store
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 1Gi}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: model-store-loader
+spec:
+  containers:
+    - name: loader
+      image: busybox:1.36
+      command: ["sh", "-c", "mkdir -p /mnt/models/wine && sleep 3600"]
+      volumeMounts:
+        - {name: store, mountPath: /mnt/models}
+  volumes:
+    - name: store
+      persistentVolumeClaim: {claimName: model-store}

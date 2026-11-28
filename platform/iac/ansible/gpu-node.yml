@@ -1,0 +1,54 @@
+# Bir Linux sunucusunu Kubernetes/GPU dugumune hazirlar (RHEL ve Ubuntu).
+# Kurum ortaminda inventory'deki gercek sunuculara uygulanir; burada WSL ile --check modunda dene.
+- name: Kubernetes / GPU dugumu on hazirligi
+  hosts: gpu_nodes
+  become: true
+  vars:
+    k8s_sysctls:
+      net.bridge.bridge-nf-call-iptables: 1
+      net.bridge.bridge-nf-call-ip6tables: 1
+      net.ipv4.ip_forward: 1
+    base_packages: [curl, jq, git, tar, conntrack]
+    nvidia_driver_wanted: false   # gercek GPU sunucusunda true yap (alistirma I3)
+
+  tasks:
+    - name: Temel paketler
+      ansible.builtin.package:
+        name: "{{ base_packages }}"
+        state: present
+
+    - name: Swap'i kapat (kubelet geregi)
+      ansible.builtin.command: swapoff -a
+      changed_when: false
+      when: ansible_swaptotal_mb | int > 0
+
+    - name: Gerekli kernel modulleri kalici yuklensin
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/k8s.conf
+        content: |
+          overlay
+          br_netfilter
+        mode: "0644"
+
+    - name: Sysctl ayarlari
+      ansible.posix.sysctl:
+        name: "{{ item.key }}"
+        value: "{{ item.value }}"
+        sysctl_file: /etc/sysctl.d/99-k8s.conf
+        state: present
+      loop: "{{ k8s_sysctls | dict2items }}"
+
+    - name: GPU var mi?
+      ansible.builtin.shell: lspci | grep -i nvidia
+      register: nvidia_pci
+      changed_when: false
+      failed_when: false
+
+    - name: GPU durumu
+      ansible.builtin.debug:
+        msg: "{{ 'NVIDIA GPU bulundu' if nvidia_pci.rc == 0 else 'NVIDIA GPU yok (beklenen: bu dizustu)' }}"
+
+    - name: NVIDIA surucusu (sadece gercek GPU sunucusunda)
+      ansible.builtin.debug:
+        msg: "Burada surucu/container-toolkit kurulumu yapilir; OpenShift'te bunu GPU Operator ustlenir."
+      when: nvidia_driver_wanted and nvidia_pci.rc == 0

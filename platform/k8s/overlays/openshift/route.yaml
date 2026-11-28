@@ -1,0 +1,11 @@
+# OpenShift Route: gateway'i TLS (edge) ile disariya acar
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: ai-gateway
+spec:
+  to: {kind: Service, name: ai-gateway}
+  port: {targetPort: http}
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

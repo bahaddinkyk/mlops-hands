@@ -1,0 +1,29 @@
+# Veri ve modelleme
+numpy
+pandas
+scikit-learn
+joblib
+pyyaml
+
+# Deney takibi ve model kayit defteri
+mlflow>=3.18
+
+# Veri / pipeline versiyonlama
+dvc
+
+# Model servisi
+fastapi
+uvicorn[standard]
+httpx
+
+# Test ve kod kalitesi
+pytest
+ruff
+
+# Notebook
+jupyterlab
+ipykernel
+
+# Platform (AI Gateway, RAG)
+prometheus-client
+qdrant-client

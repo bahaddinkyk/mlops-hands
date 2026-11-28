@@ -1,0 +1,19 @@
+# KServe InferenceService: ayni modeli KServe'in hazir sklearn sunucusuyla servis eder.
+# RawDeployment modu: Knative/Istio gerektirmez, laptop icin hafif.
+# Dikkat: sunucudaki scikit-learn surumu, modeli egittigin surumle uyumlu olmali (alistirma K2).
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: wine-sklearn
+  annotations:
+    serving.kserve.io/deploymentMode: RawDeployment
+spec:
+  predictor:
+    minReplicas: 1
+    maxReplicas: 3
+    model:
+      modelFormat: {name: sklearn}
+      storageUri: pvc://model-store/wine
+      resources:
+        requests: {cpu: 100m, memory: 256Mi}
+        limits: {cpu: "1", memory: 1Gi}

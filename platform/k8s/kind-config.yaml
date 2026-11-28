@@ -1,0 +1,14 @@
+# Yerel Kubernetes kumesi: 1 control-plane + 1 worker (worker sahte GPU dugumu olacak)
+# Olustur: kind create cluster --config platform\k8s\kind-config.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: mlops
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080   # AI Gateway NodePort -> http://127.0.0.1:8080
+        hostPort: 8080
+        protocol: TCP
+  - role: worker
+    labels:
+      node-pool: gpu-sim

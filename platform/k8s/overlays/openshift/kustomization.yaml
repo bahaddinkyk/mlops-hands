@@ -1,0 +1,25 @@
+# OpenShift (Developer Sandbox ya da kurum kumesi): oc apply -k platform\k8s\overlays\openshift
+# Sandbox'ta namespace olusturamazsin; size verilen proje (oc project) kullanilir.
+# OpenShift pod'lari rastgele UID ile calistirir -> runAsUser alanini kaldiriyoruz.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - route.yaml
+images:
+  - name: mlops/wine-api
+    newName: quay.io/KULLANICI_ADIN/wine-api      # imaji quay.io'ya push et (alistirma OS3)
+    newTag: dev
+  - name: mlops/gateway
+    newName: quay.io/KULLANICI_ADIN/ai-gateway
+    newTag: dev
+patches:
+  - target: {kind: Deployment, name: wine-api}
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/securityContext/runAsUser
+  - target: {kind: Deployment}
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Always

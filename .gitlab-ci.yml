@@ -1,0 +1,71 @@
+# GitLab CI/CD/CT hatti. GitHub kullanirsan ayni asamalari .github/workflows'a tasi (alistirma C2).
+#   lint  -> kod kalitesi
+#   test  -> birim + gateway + model kalite testleri
+#   train -> Surekli Egitim (CT): params/veri degisince ya da zamanlanmis calismada
+#   build -> konteyner imajlari (registry'ye)
+#   deploy-> Kubernetes/OpenShift'e elle onayli dagitim
+stages: [lint, test, train, build, deploy]
+
+default:
+  image: python:3.11-slim
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  MLFLOW_TRACKING_URI: "sqlite:///mlflow.db"
+
+cache:
+  key: pip
+  paths: [.cache/pip]
+
+lint:
+  stage: lint
+  script:
+    - pip install ruff
+    - ruff check src tests platform/gateway
+
+test:
+  stage: test
+  script:
+    - pip install -r requirements.txt prometheus-client
+    - python src/prepare_data.py
+    - python src/train.py
+    - pytest -q --junitxml=report.xml
+  artifacts:
+    reports:
+      junit: report.xml
+
+continuous-training:
+  stage: train
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - changes: [params.yaml, dvc.yaml, src/**/*, data/**/*.dvc]
+  script:
+    - pip install -r requirements.txt
+    - dvc repro
+    - cat metrics.json
+  artifacts:
+    paths: [models/model.joblib, metrics.json]
+
+build-images:
+  stage: build
+  image: docker:27
+  services: ["docker:27-dind"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
+    - docker build -t "$CI_REGISTRY_IMAGE/wine-api:$CI_COMMIT_SHORT_SHA" .
+    - docker build -t "$CI_REGISTRY_IMAGE/ai-gateway:$CI_COMMIT_SHORT_SHA" platform/gateway
+    - docker push "$CI_REGISTRY_IMAGE/wine-api:$CI_COMMIT_SHORT_SHA"
+    - docker push "$CI_REGISTRY_IMAGE/ai-gateway:$CI_COMMIT_SHORT_SHA"
+
+deploy-openshift:
+  stage: deploy
+  image: quay.io/openshift/origin-cli:latest
+  when: manual
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - oc login --token="$OC_TOKEN" --server="$OC_SERVER"
+    - oc apply -k platform/k8s/overlays/openshift
+    - oc rollout status deploy/ai-gateway --timeout=120s

@@ -1,0 +1,245 @@
+"""AI Gateway: kurum ici modellere tek, guvenli giris noktasi.
+
+Ne yapar:
+  * Kimlik dogrulama : `Authorization: Bearer <anahtar>` ya da `x-api-key`.
+                       Anahtarlar duz metin degil, SHA-256 ozeti olarak saklanir.
+  * Yetkilendirme    : Her anahtarin rolleri (predict, chat, admin) ve izinli modelleri vardir.
+  * Hiz sinirlama    : Anahtar basina dakikalik token bucket (bellekte; uretimde Redis).
+  * Yonlendirme      : Klasik ML -> /v1/models/{model}/predict
+                       LLM (OpenAI uyumlu, Ollama/vLLM) -> /v1/chat/completions
+  * Gozlem           : Prometheus metrikleri (/metrics), istek kimligi (x-request-id),
+                       JSON denetim kaydi (prompt icerigi yazilmaz).
+
+Ayarlar ortam degiskenleriyle verilir (bkz. config.example.yaml ve README).
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import os
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Annotated, Any
+
+import httpx
+import yaml
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+
+log = logging.getLogger("gateway.audit")
+logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+REQUESTS = Counter("gateway_requests_total", "Gateway istekleri",
+                   ["route", "model", "tenant", "status"])
+LATENCY = Histogram("gateway_request_seconds", "Uctan uca gecikme", ["route", "model"],
+                    buckets=(0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30))
+UPSTREAM_ERRORS = Counter("gateway_upstream_errors_total", "Arka uc hatalari", ["model"])
+RATE_LIMITED = Counter("gateway_rate_limited_total", "Hiz sinirina takilan istekler", ["tenant"])
+
+
+# --------------------------------------------------------------------------- ayarlar
+@dataclass
+class ApiKey:
+    name: str
+    sha256: str
+    roles: set[str]
+    models: set[str]          # "*" = hepsi
+    rate_per_min: int = 60
+
+
+@dataclass
+class Settings:
+    keys: list[ApiKey]
+    backends: dict[str, str]                  # model adi -> arka uc temel URL
+    llm_url: str | None
+    llm_models: set[str]
+    max_tokens_cap: int = 512
+    timeout_s: float = 30.0
+    max_batch: int = 100
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+def load_settings() -> Settings:
+    path = Path(os.environ.get("GATEWAY_CONFIG", Path(__file__).with_name("config.example.yaml")))
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    keys = [ApiKey(name=k["name"], sha256=k["sha256"].lower(), roles=set(k["roles"]),
+                   models=set(k.get("models", ["*"])), rate_per_min=int(k.get("rate_per_min", 60)))
+            for k in raw.get("keys", [])]
+    llm = raw.get("llm", {}) or {}
+    return Settings(
+        keys=keys,
+        backends={m: os.environ.get(f"BACKEND_{m.upper().replace('-', '_')}", url)
+                  for m, url in (raw.get("backends") or {}).items()},
+        llm_url=os.environ.get("LLM_BACKEND_URL", llm.get("url")),
+        llm_models=set(llm.get("models", [])),
+        max_tokens_cap=int(llm.get("max_tokens_cap", 512)),
+        timeout_s=float(raw.get("timeout_s", 30)),
+        max_batch=int(raw.get("max_batch", 100)),
+    )
+
+
+def hash_key(plain: str) -> str:
+    return hashlib.sha256(plain.encode()).hexdigest()
+
+
+# --------------------------------------------------------------------------- hiz siniri
+class RateLimiter:
+    """Anahtar basina token bucket. Tek replika icin yeterli; coklu replikada Redis kullan."""
+
+    def __init__(self) -> None:
+        self._b: dict[str, tuple[float, float]] = {}
+
+    def allow(self, key: str, per_min: int) -> bool:
+        now = time.monotonic()
+        tokens, last = self._b.get(key, (float(per_min), now))
+        tokens = min(per_min, tokens + (now - last) * per_min / 60.0)
+        if tokens < 1:
+            self._b[key] = (tokens, now)
+            return False
+        self._b[key] = (tokens - 1, now)
+        return True
+
+
+# --------------------------------------------------------------------------- uygulama
+app = FastAPI(title="MLOps AI Gateway", version="0.1.0")
+app.state.settings = load_settings()
+app.state.limiter = RateLimiter()
+app.state.http = None  # testlerde MockTransport ile degistirilir
+
+
+def get_http() -> httpx.AsyncClient:
+    if app.state.http is None:
+        app.state.http = httpx.AsyncClient(timeout=app.state.settings.timeout_s)
+    return app.state.http
+
+
+def authenticate(request: Request) -> ApiKey:
+    auth = request.headers.get("authorization", "")
+    plain = auth[7:] if auth.lower().startswith("bearer ") else request.headers.get("x-api-key", "")
+    if not plain:
+        raise HTTPException(401, "API anahtari gerekli", headers={"WWW-Authenticate": "Bearer"})
+    digest = hash_key(plain)
+    for k in app.state.settings.keys:
+        if hmac.compare_digest(digest, k.sha256):
+            if not app.state.limiter.allow(k.name, k.rate_per_min):
+                RATE_LIMITED.labels(k.name).inc()
+                raise HTTPException(429, "Hiz siniri asildi", headers={"Retry-After": "60"})
+            request.state.tenant = k.name
+            return k
+    raise HTTPException(401, "Gecersiz API anahtari")
+
+
+Key = Annotated[ApiKey, Depends(authenticate)]
+Http = Annotated[httpx.AsyncClient, Depends(get_http)]
+
+
+def require(key: ApiKey, role: str, model: str) -> None:
+    if role not in key.roles and "admin" not in key.roles:
+        raise HTTPException(403, f"'{role}' yetkisi yok")
+    if "*" not in key.models and model not in key.models:
+        raise HTTPException(403, f"'{model}' modeline erisim yok")
+
+
+@app.middleware("http")
+async def observe(request: Request, call_next):
+    rid = request.headers.get("x-request-id") or uuid.uuid4().hex
+    request.state.rid, request.state.tenant, request.state.model = rid, "-", "-"
+    start = time.perf_counter()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        response.headers["x-request-id"] = rid
+        return response
+    finally:
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", "unmatched")
+        dur = time.perf_counter() - start
+        if route_path not in ("/metrics", "/healthz"):
+            REQUESTS.labels(route_path, request.state.model, request.state.tenant, str(status)).inc()
+            LATENCY.labels(route_path, request.state.model).observe(dur)
+            log.info(json.dumps({"rid": rid, "tenant": request.state.tenant, "route": route_path,
+                                 "model": request.state.model, "status": status,
+                                 "ms": round(dur * 1000, 1)}))
+
+
+async def forward(client: httpx.AsyncClient, model: str, url: str, payload: Any, rid: str):
+    try:
+        r = await client.post(url, json=payload, headers={"x-request-id": rid})
+    except httpx.HTTPError as exc:
+        UPSTREAM_ERRORS.labels(model).inc()
+        raise HTTPException(502, f"Arka uca ulasilamadi: {type(exc).__name__}") from exc
+    if r.status_code >= 500:
+        UPSTREAM_ERRORS.labels(model).inc()
+        raise HTTPException(502, "Arka uc hatasi")
+    if r.status_code >= 400:
+        raise HTTPException(r.status_code, r.json() if r.headers.get("content-type", "").startswith("application/json") else r.text)
+    return r.json()
+
+
+# --------------------------------------------------------------------------- uc noktalar
+@app.get("/healthz")
+def healthz():
+    return {"status": "ok"}
+
+
+@app.get("/readyz")
+async def readyz(client: Http):
+    s = app.state.settings
+    checks: dict[str, bool] = {}
+    for model, base in s.backends.items():
+        try:
+            checks[model] = (await client.get(f"{base}/health")).status_code == 200
+        except httpx.HTTPError:
+            checks[model] = False
+    ok = all(checks.values()) if checks else False
+    return Response(json.dumps({"ready": ok, "backends": checks}), status_code=200 if ok else 503,
+                    media_type="application/json")
+
+
+@app.get("/metrics")
+def metrics():
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.get("/v1/models")
+def list_models(key: Key):
+    s = app.state.settings
+    every = list(s.backends) + sorted(s.llm_models)
+    allowed = every if "*" in key.models else [m for m in every if m in key.models]
+    return {"data": [{"id": m, "type": "chat" if m in s.llm_models else "predict"} for m in allowed]}
+
+
+@app.post("/v1/models/{model}/predict")
+async def predict(model: str, request: Request, key: Key, client: Http):
+    request.state.model = model
+    require(key, "predict", model)
+    s = app.state.settings
+    if model not in s.backends:
+        raise HTTPException(404, f"Model bulunamadi: {model}")
+    body = await request.json()
+    if not isinstance(body, list) or not body:
+        raise HTTPException(422, "Govde bos olmayan bir liste olmali")
+    if len(body) > s.max_batch:
+        raise HTTPException(413, f"En fazla {s.max_batch} kayit gonderilebilir")
+    return await forward(client, model, f"{s.backends[model]}/predict", body, request.state.rid)
+
+
+@app.post("/v1/chat/completions")
+async def chat(request: Request, key: Key, client: Http):
+    s = app.state.settings
+    body = await request.json()
+    model = str(body.get("model", ""))
+    request.state.model = model or "-"
+    require(key, "chat", model)
+    if not s.llm_url or model not in s.llm_models:
+        raise HTTPException(404, f"LLM modeli bulunamadi: {model}")
+    if body.get("stream"):
+        raise HTTPException(400, "Stream bu surumde desteklenmiyor (alistirma A4)")
+    body["max_tokens"] = min(int(body.get("max_tokens") or s.max_tokens_cap), s.max_tokens_cap)
+    return await forward(client, model, f"{s.llm_url.rstrip('/')}/chat/completions", body,
+                         request.state.rid)

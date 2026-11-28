@@ -1,0 +1,7 @@
+# fake-gpu-operator: "default" havuzundaki her dugume 4 adet sahte A100-40GB
+topology:
+  nodePools:
+    default:
+      gpuCount: 4
+      gpuProduct: NVIDIA-A100-SXM4-40GB
+      gpuMemory: 40960

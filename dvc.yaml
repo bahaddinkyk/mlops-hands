@@ -1,0 +1,14 @@
+stages:
+  prepare:
+    cmd: python src/prepare_data.py
+    deps: [src/prepare_data.py]
+    params: [data]
+    outs: [data/processed]
+  train:
+    cmd: python src/train.py
+    deps: [src/train.py, data/processed]
+    params: [train]
+    outs: [models/model.joblib]
+    metrics:
+      - metrics.json:
+          cache: false

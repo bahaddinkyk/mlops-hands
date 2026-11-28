@@ -1,0 +1,7 @@
+# Satir sonlari: depoda LF, Windows betikleri calisma kopyasinda CRLF
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.joblib binary
+*.db binary
+*.png binary

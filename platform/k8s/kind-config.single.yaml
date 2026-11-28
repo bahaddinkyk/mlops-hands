@@ -1,0 +1,11 @@
+# Hafif yerel kume: tek dugum (control-plane is yuku de calistirir). platform-up.ps1 varsayilani.
+# Iki dugumlu kume icin: .\scripts\platform-up.ps1 -TwoNodes  (kind-config.yaml)
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: mlops
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080   # AI Gateway NodePort -> http://127.0.0.1:8080
+        hostPort: 8080
+        protocol: TCP

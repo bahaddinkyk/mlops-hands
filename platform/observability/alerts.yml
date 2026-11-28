@@ -1,0 +1,23 @@
+groups:
+  - name: ai-gateway
+    rules:
+      - alert: GatewayHighErrorRate
+        expr: |
+          sum(rate(gateway_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(gateway_requests_total[5m])), 1e-9) > 0.05
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "Gateway 5xx orani %5'in uzerinde"
+      - alert: GatewayHighLatencyP95
+        expr: |
+          histogram_quantile(0.95, sum by (le, model) (rate(gateway_request_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.model }} p95 gecikmesi 1 sn'nin uzerinde"
+      - alert: ModelBackendErrors
+        expr: increase(gateway_upstream_errors_total[5m]) > 5
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.model }} arka ucu hata veriyor"

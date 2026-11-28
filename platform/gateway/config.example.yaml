@@ -1,0 +1,36 @@
+# AI Gateway ayarlari. GATEWAY_CONFIG ortam degiskeniyle baska bir dosya verilebilir.
+# UYARI: Buradaki demo anahtarlar sadece yerel deneme icindir. Gercek anahtar uretmek icin:
+#   python platform\gateway\make_key.py <isim>
+# ve ciktisindaki sha256 degerini buraya (ya da Kubernetes Secret'ina) koy.
+
+timeout_s: 30
+max_batch: 100
+
+# Klasik ML modelleri: model adi -> arka uc temel URL (arka ucta POST /predict ve GET /health olmali)
+# Ortam degiskeniyle ezilebilir: BACKEND_WINE_CLASSIFIER=http://wine-api:8000
+backends:
+  wine-classifier: http://127.0.0.1:8000
+
+# OpenAI uyumlu LLM arka ucu (Ollama, vLLM, OpenShift AI model sunucusu...)
+# Ortam degiskeniyle ezilebilir: LLM_BACKEND_URL=http://host.docker.internal:11434/v1
+llm:
+  url: http://127.0.0.1:11434/v1
+  models: [qwen2.5:0.5b]
+  max_tokens_cap: 512
+
+keys:
+  - name: team-analytics          # anahtar: demo-predict-key
+    sha256: bdeb134e81380eaf5875977131ce713031cbd5dc845297a0acfaa5483fb99882
+    roles: [predict]
+    models: [wine-classifier]
+    rate_per_min: 120
+  - name: team-chatbot            # anahtar: demo-chat-key
+    sha256: f1eefe40ea727c7199f969578bf94bbc10411d36d7c70e62d4af33ba17964972
+    roles: [chat]
+    models: [qwen2.5:0.5b]
+    rate_per_min: 30
+  - name: platform-admin          # anahtar: demo-admin-key
+    sha256: ac5bb3526d3be432ba19fb1fc0712d350c160bd2169cd24401c9fcaeaac2d860
+    roles: [admin]
+    models: ["*"]
+    rate_per_min: 600

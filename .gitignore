@@ -1,0 +1,17 @@
+.venv/
+.cache/
+tools/
+mlruns/
+mlflow-server/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+/data/raw
+/data/processed
+/models/model.joblib
+
+# Platform / IaC
+platform/iac/terraform/.terraform/
+*.tfstate
+*.tfstate.*
+platform/gateway/config.yaml
