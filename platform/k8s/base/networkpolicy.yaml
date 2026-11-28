@@ -1,4 +1,8 @@
 # Model pod'larina sadece gateway erisebilsin (sifir guven / zero-trust)
+# DIKKAT: NetworkPolicy'ler TOPLANIR (birlesim). Ayni namespace'te "herkese izin" veren baska bir
+# politika varsa (ornek: Developer Sandbox'in 'allow-same-namespace'i) bu kural etkisiz kalir.
+# Gercek izolasyon icin: modelleri ayri namespace'e koy + o namespace'e default-deny politikasi.
+# Dogrulama: scripts/os2-test.ps1 (OS2 alistirmasi)
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

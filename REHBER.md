@@ -191,6 +191,8 @@ sertifika sınavları (EX280) oradan gelir. Bölüm başkanlığına / bilgi iş
 | Konteynerde model yüklenmiyor | scikit-learn sürüm farkı (pickle) | `Dockerfile`'da `scikit-learn==1.9.1` sabit; modeli farklı sürümle eğitirsen burayı da güncelle |
 | kind kurulumu zaman aşımı, Docker "read-only file system" | **E diski arızalı** (USB HDD, bozuk blok) | Docker verisini sağlam diske taşı; o zamana kadar Docker'ı açma |
 | `doctor.ps1` "E sürücüsü yok" | E diski bağlantıyı kaybetti | Aynı: E'ye güvenme |
+| `oc get pods`: `User "system:anonymous"` | `oc logout` sonrası yeniden giriş yapılmadı | Yeni token al, `oc login` |
+| NetworkPolicy etkisiz: etiketsiz pod wine-api'ye ulaşıyor | Sandbox'ın `allow-same-namespace` politikası; politikalar **toplanır** | Sandbox'ta çözümü yok (yönetilen politika). Gerçek ortamda: modeller ayrı namespace + `default-deny`. Test: `scripts\os2-test.ps1` |
 
 ---
 
@@ -219,6 +221,8 @@ sertifika sınavları (EX280) oradan gelir. Bölüm başkanlığına / bilgi iş
   ekip başına hız sınırı, JSON denetim kaydı, Prometheus metrikleri.
 - Bir arıza sırasında 30 sn'lik bekleyişleri **metriklerden** teşhis ettim; zaman aşımını kısaltıp
   **devre kesici** ekledim ve davranışı testlerle (19 test) kanıtladım.
-- **NetworkPolicy** ile modele yalnızca gateway'in erişmesini sağladım (sıfır güven).
+- **NetworkPolicy**'yi yazmakla yetinmeyip **test ettim**: Sandbox'ın kendi `allow-same-namespace` politikası yüzünden
+  etkisiz kaldığını buldum (politikalar toplanır). Doğru tasarım: modeller ayrı namespace + `default-deny`.
+- **HPA**'yı yük altında doğruladım: 2 → 5 replika ~50 saniyede.
 - Kubernetes manifestlerini **Kustomize base/overlay** ile hem kind hem OpenShift için tek kaynaktan yönettim.
 - Arızalı bir diskten ortamı **betikle** sağlam diske taşıdım (altyapının kodla yeniden üretilebilirliği).
