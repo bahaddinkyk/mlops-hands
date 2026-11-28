@@ -1,6 +1,7 @@
 FROM python:3.11-slim
 WORKDIR /app
-RUN pip install --no-cache-dir fastapi "uvicorn[standard]" scikit-learn pandas joblib
+# scikit-learn surumu, modeli egittigimiz surumle ayni olmali (pickle uyumlulugu)
+RUN pip install --no-cache-dir fastapi "uvicorn[standard]" "scikit-learn==1.9.1" pandas joblib
 COPY src/ src/
 COPY models/ models/
 EXPOSE 8000

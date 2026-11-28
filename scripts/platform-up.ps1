@@ -74,6 +74,9 @@ Run helm @("upgrade", "-i", "metrics-server", "metrics-server/metrics-server", "
            "--set", "args={--kubelet-insecure-tls}", "--wait")
 
 Write-Host "[4/6] Uygulamalar (kustomize overlay: kind)..." -ForegroundColor Cyan
+kubectl create namespace mlops --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n mlops create secret generic gateway-config --from-file=config.yaml=platform\gateway\config.example.yaml --dry-run=client -o yaml | kubectl apply -f -
+if ($LASTEXITCODE -ne 0) { throw "gateway-config Secret'i olusturulamadi" }
 Run kubectl @("apply", "-k", "platform\k8s\overlays\kind")
 # Yeni imajla yeniden baslat (ayni etiket :dev kullanildigi icin)
 Run kubectl @("-n", "mlops", "rollout", "restart", "deploy/wine-api", "deploy/ai-gateway")

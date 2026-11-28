@@ -6,13 +6,15 @@ kind: Kustomization
 resources:
   - ../../base
   - route.yaml
+# Imajlari OpenShift kendisi derler (BuildConfig -> ImageStream). "oc set image-lookup" ile
+# Deployment'lar bu kisa adlari projedeki ImageStream'den cozer. Bkz. scripts\openshift-deploy.ps1
 images:
   - name: mlops/wine-api
-    newName: quay.io/KULLANICI_ADIN/wine-api      # imaji quay.io'ya push et (alistirma OS3)
-    newTag: dev
+    newName: wine-api
+    newTag: latest
   - name: mlops/gateway
-    newName: quay.io/KULLANICI_ADIN/ai-gateway
-    newTag: dev
+    newName: ai-gateway
+    newTag: latest
 patches:
   - target: {kind: Deployment, name: wine-api}
     patch: |-

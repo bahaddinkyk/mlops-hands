@@ -1,12 +1,10 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
+# Not: gateway-config Secret'i burada uretilmez. Kustomize guvenlik geregi kendi klasoru
+# disindaki dosyayi (platform/gateway/config.example.yaml) okuyamaz. Secret'i dagitim
+# betikleri olusturur:
+#   oc/kubectl create secret generic gateway-config --from-file=config.yaml=platform/gateway/config.example.yaml
 resources:
   - wine-api.yaml
   - gateway.yaml
   - networkpolicy.yaml
-secretGenerator:
-  - name: gateway-config
-    files:
-      - config.yaml=../../gateway/config.example.yaml   # GERCEK ORTAMDA: kendi anahtarlarinla degistir
-generatorOptions:
-  disableNameSuffixHash: false
