@@ -15,3 +15,6 @@ platform/iac/terraform/.terraform/
 *.tfstate
 *.tfstate.*
 platform/gateway/config.yaml
+
+# Yerel MLflow veritabani (makineye ozel mutlak yollar icerir; CI kendi temiz DB sini olusturur)
+mlflow.db

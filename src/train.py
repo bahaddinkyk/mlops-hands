@@ -25,6 +25,10 @@ def main() -> None:
 
     if not os.environ.get("MLFLOW_TRACKING_URI"):
         mlflow.set_tracking_uri(f"sqlite:///{(ROOT / 'mlflow.db').as_posix()}")
+    # Deneyin artefakt klasorunu acikca proje icindeki mlruns/ yap. Aksi halde yol veritabanina
+    # ilk olusturuldugu makinenin mutlak yolu olarak yazilir (ornek: E:/...), proje tasininca bozulur.
+    if mlflow.get_experiment_by_name(mp["experiment"]) is None:
+        mlflow.create_experiment(mp["experiment"], artifact_location=(ROOT / "mlruns").as_uri())
     mlflow.set_experiment(mp["experiment"])
     with mlflow.start_run():
         model = RandomForestClassifier(**tp).fit(X_train, y_train)
