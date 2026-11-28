@@ -136,6 +136,9 @@ API anahtarına ek olarak **JWT/OIDC** desteği ekle. Yerelde Keycloak container
 Hız sınırlayıcıyı Redis'e taşı (Lua script ya da atomik INCR + EXPIRE), gateway'i 3 replikaya çıkar.
 - **Bitti sayılır:** 3 replikada toplam limit doğru uygulanıyor (yük testiyle kanıtla).
 
+**A1+ — Hızlı hata ve devre kesici** ✅ *(yapıldı)*
+`timeout_s: 3` ve `circuit` ayarı (3 hata → 15 sn açık → tek deneme isteği). Metrikler: `gateway_circuit_open`, `gateway_circuit_rejected_total`. Testleri: `tests/test_gateway.py` içindeki `test_devre_*`.
+
 **A4 — LLM'e özel gateway özellikleri**
 Streaming (SSE) desteği, ekip başına **token kotası** (yanıttaki `usage` alanından), istem (prompt) içinde kişisel veri (TCKN, e-posta, telefon) maskeleme, model yedeği (fallback: vLLM düşerse Ollama).
 - **Bitti sayılır:** Her özelliğin testi var ve denetim kaydında prompt içeriği hiç görünmüyor.

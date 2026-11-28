@@ -3,8 +3,13 @@
 #   python platform\gateway\make_key.py <isim>
 # ve ciktisindaki sha256 degerini buraya (ya da Kubernetes Secret'ina) koy.
 
-timeout_s: 30
+timeout_s: 3          # hizli bir model icin 3 sn bile cok; uzun beklemek yerine hizli hata (A1+)
 max_batch: 100
+
+# Devre kesici: arka uc ust uste 3 kez hata verirse 15 sn boyunca ona hic gidilmez, hemen 503 doner
+circuit:
+  failures: 3
+  cooldown_s: 15
 
 # Klasik ML modelleri: model adi -> arka uc temel URL (arka ucta POST /predict ve GET /health olmali)
 # Ortam degiskeniyle ezilebilir: BACKEND_WINE_CLASSIFIER=http://wine-api:8000
@@ -34,3 +39,8 @@ keys:
     roles: [admin]
     models: ["*"]
     rate_per_min: 600
+  - name: ekip-bahaddin           # anahtar make_key ile uretildi; duz hali config'te tutulmaz
+    sha256: 63248aac3178018cb08ef6bd16c83dc9f415b2094199ecb07c1da60692192294
+    roles: [predict]
+    models: [wine-classifier]
+    rate_per_min: 60

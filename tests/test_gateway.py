@@ -28,6 +28,7 @@ def backend(request: httpx.Request) -> httpx.Response:
 def client():
     gw.app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(backend))
     gw.app.state.limiter = gw.RateLimiter()
+    gw.app.state.breaker = gw.CircuitBreaker(3, 15)  # testler birbirinin devre durumunu etkilemesin
     with TestClient(gw.app) as c:
         yield c
     gw.app.state.http = None
@@ -110,3 +111,79 @@ def test_readyz_ve_metrikler(client):
     client.post("/v1/models/wine-classifier/predict", json=[ROW], headers=PREDICT)
     text = client.get("/metrics").text
     assert 'gateway_requests_total{model="wine-classifier"' in text
+
+
+# --------------------------------------------------------------------------- devre kesici
+class FakeClock:
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+@pytest.fixture()
+def breaker_client():
+    """Arka ucu istege gore bozup duzeltebilen, saati elle ilerletilen istemci."""
+    state = {"up": False, "calls": 0}
+
+    def backend_switch(request: httpx.Request) -> httpx.Response:
+        state["calls"] += 1
+        if not state["up"]:
+            raise httpx.ConnectError("kapali")
+        import json
+        return httpx.Response(200, json={"predictions": [1] * len(json.loads(request.content))})
+
+    clock = FakeClock()
+    gw.app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(backend_switch))
+    gw.app.state.limiter = gw.RateLimiter()
+    gw.app.state.breaker = gw.CircuitBreaker(failures=3, cooldown_s=15, clock=clock)
+    with TestClient(gw.app) as c:
+        yield c, state, clock
+    gw.app.state.http = None
+    gw.app.state.breaker = gw.CircuitBreaker(3, 15)
+
+
+def _predict(c):
+    return c.post("/v1/models/wine-classifier/predict", json=[ROW], headers=PREDICT)
+
+
+def test_devre_3_hatadan_sonra_acilir_ve_arka_uca_gitmez(breaker_client):
+    c, state, _ = breaker_client
+    assert [_predict(c).status_code for _ in range(3)] == [502, 502, 502]
+    assert state["calls"] == 3
+    r = _predict(c)
+    assert r.status_code == 503
+    assert int(r.headers["retry-after"]) >= 1
+    assert state["calls"] == 3  # acik devre arka uca istek gondermedi
+
+
+def test_devre_sure_dolunca_deneme_istegiyle_kapanir(breaker_client):
+    c, state, clock = breaker_client
+    for _ in range(3):
+        _predict(c)
+    assert _predict(c).status_code == 503
+    state["up"] = True          # arka uc duzeldi
+    clock.t += 16               # bekleme suresi doldu -> yari acik
+    assert _predict(c).status_code == 200
+    assert _predict(c).status_code == 200  # devre kapandi, normal akis
+    assert "gateway_circuit_open{model=\"wine-classifier\"} 0.0" in c.get("/metrics").text
+
+
+def test_yari_acikta_deneme_basarisizsa_devre_yeniden_acilir(breaker_client):
+    c, state, clock = breaker_client
+    for _ in range(3):
+        _predict(c)
+    clock.t += 16
+    assert _predict(c).status_code == 502   # deneme istegi gitti, yine hata
+    calls = state["calls"]
+    assert _predict(c).status_code == 503   # devre hemen yeniden acildi
+    assert state["calls"] == calls
+
+
+def test_ekip_bahaddin_anahtari_tanimli():
+    import hashlib
+    keys = {k.name: k for k in gw.app.state.settings.keys}
+    assert "ekip-bahaddin" in keys
+    assert keys["ekip-bahaddin"].roles == {"predict"}
+    assert keys["ekip-bahaddin"].sha256 != hashlib.sha256(b"").hexdigest()

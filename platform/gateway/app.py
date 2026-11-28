@@ -7,6 +7,8 @@ Ne yapar:
   * Hiz sinirlama    : Anahtar basina dakikalik token bucket (bellekte; uretimde Redis).
   * Yonlendirme      : Klasik ML -> /v1/models/{model}/predict
                        LLM (OpenAI uyumlu, Ollama/vLLM) -> /v1/chat/completions
+  * Devre kesici     : Ust uste hata veren arka uca bir sure hic gitmez, hemen 503 doner
+                       (circuit breaker: kapali -> acik -> yari acik -> kapali).
   * Gozlem           : Prometheus metrikleri (/metrics), istek kimligi (x-request-id),
                        JSON denetim kaydi (prompt icerigi yazilmaz).
 
@@ -28,7 +30,7 @@ from typing import Annotated, Any
 import httpx
 import yaml
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 
 log = logging.getLogger("gateway.audit")
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -38,6 +40,8 @@ REQUESTS = Counter("gateway_requests_total", "Gateway istekleri",
 LATENCY = Histogram("gateway_request_seconds", "Uctan uca gecikme", ["route", "model"],
                     buckets=(0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30))
 UPSTREAM_ERRORS = Counter("gateway_upstream_errors_total", "Arka uc hatalari", ["model"])
+CIRCUIT_OPEN = Gauge("gateway_circuit_open", "Devre acik mi (1=acik)", ["model"])
+CIRCUIT_REJECTED = Counter("gateway_circuit_rejected_total", "Devre acikken reddedilen istekler", ["model"])
 RATE_LIMITED = Counter("gateway_rate_limited_total", "Hiz sinirina takilan istekler", ["tenant"])
 
 
@@ -60,6 +64,8 @@ class Settings:
     max_tokens_cap: int = 512
     timeout_s: float = 30.0
     max_batch: int = 100
+    circuit_failures: int = 3        # ust uste bu kadar hatada devre acilir
+    circuit_cooldown_s: float = 15.0  # acik kalma suresi; sonra 1 deneme istegi gecer
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -79,6 +85,8 @@ def load_settings() -> Settings:
         max_tokens_cap=int(llm.get("max_tokens_cap", 512)),
         timeout_s=float(raw.get("timeout_s", 30)),
         max_batch=int(raw.get("max_batch", 100)),
+        circuit_failures=int((raw.get("circuit") or {}).get("failures", 3)),
+        circuit_cooldown_s=float((raw.get("circuit") or {}).get("cooldown_s", 15)),
     )
 
 
@@ -104,10 +112,62 @@ class RateLimiter:
         return True
 
 
+# --------------------------------------------------------------------------- devre kesici
+class CircuitBreaker:
+    """Arka uc basina devre kesici.
+
+    kapali    : istekler gecer; ust uste `failures` hata olursa -> acik
+    acik      : `cooldown_s` boyunca istek hic gonderilmez, hemen 503 doner
+    yari acik : sure dolunca TEK deneme istegi gecer; basariliysa -> kapali, degilse -> acik
+    Bellekte tutulur (replika basina); coklu replikada her replika kendi devresini yonetir.
+    """
+
+    def __init__(self, failures: int, cooldown_s: float, clock=time.monotonic) -> None:
+        self.failures, self.cooldown_s, self.clock = failures, cooldown_s, clock
+        self._fails: dict[str, int] = {}
+        self._opened_at: dict[str, float] = {}
+        self._probing: set[str] = set()
+
+    def state(self, model: str) -> str:
+        if model not in self._opened_at:
+            return "closed"
+        if self.clock() - self._opened_at[model] >= self.cooldown_s:
+            return "half_open"
+        return "open"
+
+    def allow(self, model: str) -> bool:
+        st = self.state(model)
+        if st == "closed":
+            return True
+        if st == "half_open" and model not in self._probing:
+            self._probing.add(model)  # sadece bir deneme istegi
+            return True
+        return False
+
+    def retry_after(self, model: str) -> int:
+        left = self.cooldown_s - (self.clock() - self._opened_at.get(model, self.clock()))
+        return max(1, int(left + 0.999))
+
+    def success(self, model: str) -> None:
+        self._fails.pop(model, None)
+        self._opened_at.pop(model, None)
+        self._probing.discard(model)
+        CIRCUIT_OPEN.labels(model).set(0)
+
+    def failure(self, model: str) -> None:
+        self._probing.discard(model)
+        n = self._fails.get(model, 0) + 1
+        self._fails[model] = n
+        if n >= self.failures or model in self._opened_at:
+            self._opened_at[model] = self.clock()
+            CIRCUIT_OPEN.labels(model).set(1)
+
+
 # --------------------------------------------------------------------------- uygulama
 app = FastAPI(title="MLOps AI Gateway", version="0.1.0")
 app.state.settings = load_settings()
 app.state.limiter = RateLimiter()
+app.state.breaker = CircuitBreaker(app.state.settings.circuit_failures, app.state.settings.circuit_cooldown_s)
 app.state.http = None  # testlerde MockTransport ile degistirilir
 
 
@@ -168,14 +228,22 @@ async def observe(request: Request, call_next):
 
 
 async def forward(client: httpx.AsyncClient, model: str, url: str, payload: Any, rid: str):
+    breaker: CircuitBreaker = app.state.breaker
+    if not breaker.allow(model):
+        CIRCUIT_REJECTED.labels(model).inc()
+        raise HTTPException(503, f"'{model}' gecici olarak devre disi (arka uc hata veriyor)",
+                            headers={"Retry-After": str(breaker.retry_after(model))})
     try:
         r = await client.post(url, json=payload, headers={"x-request-id": rid})
     except httpx.HTTPError as exc:
         UPSTREAM_ERRORS.labels(model).inc()
+        breaker.failure(model)
         raise HTTPException(502, f"Arka uca ulasilamadi: {type(exc).__name__}") from exc
     if r.status_code >= 500:
         UPSTREAM_ERRORS.labels(model).inc()
+        breaker.failure(model)
         raise HTTPException(502, "Arka uc hatasi")
+    breaker.success(model)  # 4xx de arka ucun ayakta oldugunu gosterir
     if r.status_code >= 400:
         raise HTTPException(r.status_code, r.json() if r.headers.get("content-type", "").startswith("application/json") else r.text)
     return r.json()
