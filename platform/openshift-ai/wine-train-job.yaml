@@ -1,0 +1,74 @@
+# OS4: Cluster icinde egitim + MinIO'ya yukleme (workbench/Jupyter gerekmez).
+# 1) initContainer, MLServer imajindaki scikit-learn surumunu okur.
+# 2) Ana konteyner AYNI surumle GitHub'daki kodu egitir (pickle uyumu icin sart),
+#    model.joblib + model-settings.json dosyalarini s3://models/wine-sklearn/ altina yukler.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: wine-train-sklearn
+  labels: {app: wine-train}
+spec:
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: {app: wine-train}
+    spec:
+      restartPolicy: Never
+      initContainers:
+        - name: skv
+          image: registry.redhat.io/rhoai/odh-mlserver-rhel9@sha256:8326edec3e2b08d112e5ebec0748f5f535888ec6480d061a11862aedb4ab2ec9
+          command: [sh, -c, 'python -c "import sklearn;print(sklearn.__version__)" > /shared/skv; cat /shared/skv']
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          volumeMounts: [{name: shared, mountPath: /shared}]
+      containers:
+        - name: train
+          image: docker.io/library/python:3.11-slim
+          envFrom: [{secretRef: {name: minio-models}}]
+          resources:
+            requests: {cpu: 500m, memory: 1Gi, ephemeral-storage: 2Gi}
+            limits: {cpu: "2", memory: 2Gi, ephemeral-storage: 4Gi}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: shared, mountPath: /shared}
+          command:
+            - bash
+            - -c
+            - |
+              set -e
+              export HOME=/tmp
+              SKV=$(cat /shared/skv); echo "== MLServer scikit-learn surumu: $SKV"
+              for i in $(seq 1 60); do python -c "import socket;socket.create_connection(('minio',9000),3)" 2>/dev/null && break; sleep 5; done
+              python -m venv /tmp/v && . /tmp/v/bin/activate
+              pip install -q --no-cache-dir "scikit-learn==$SKV" pandas pyyaml mlflow boto3 joblib
+              python - <<'PYEOF'
+              import urllib.request, tarfile, io
+              d = urllib.request.urlopen("https://codeload.github.com/bahaddinkyk/mlops-hands/tar.gz/refs/heads/main", timeout=60).read()
+              tarfile.open(fileobj=io.BytesIO(d)).extractall("/tmp/src")
+              PYEOF
+              cd /tmp/src/mlops-hands-*
+              export MLFLOW_TRACKING_URI=sqlite:////tmp/mlflow.db
+              echo "== Egitim"
+              python src/prepare_data.py
+              python src/train.py
+              echo "== Yukleme"
+              python - <<'PYEOF'
+              import os, json, boto3, sklearn
+              s3 = boto3.client("s3", endpoint_url=os.environ["AWS_S3_ENDPOINT"],
+                                aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
+                                aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"], region_name="us-east-1")
+              b = os.environ["AWS_S3_BUCKET"]
+              if b not in [x["Name"] for x in s3.list_buckets()["Buckets"]]:
+                  s3.create_bucket(Bucket=b)
+              s3.upload_file("models/model.joblib", b, "wine-sklearn/model.joblib")
+              settings = {"name": "wine-sklearn", "implementation": "mlserver_sklearn.SKLearnModel",
+                          "parameters": {"uri": "./model.joblib", "version": "1"}}
+              s3.put_object(Bucket=b, Key="wine-sklearn/model-settings.json", Body=json.dumps(settings).encode())
+              print("sklearn", sklearn.__version__, "| bucket:", [o["Key"] for o in s3.list_objects_v2(Bucket=b)["Contents"]])
+              PYEOF
+              echo "== TAMAM"
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: shared, emptyDir: {}}

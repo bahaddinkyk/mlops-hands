@@ -1,6 +1,6 @@
 # İlana Göre MLOps Yol Haritası (OpenShift · Model Sunumu · GPU · AI Gateway)
 
-Bu dosya, incelediğin iki kurumsal ilanın (on-prem/hibrit ML ve LLM platformu) önceliklerine göre hazırlandı. `EGZERSIZLER.md` temeli (deney takibi, DVC, test) verir; bu dosya ise ilandaki **platform** becerilerini hedefler. Önerilen yol: EGZERSIZLER Seviye 0–2'yi bitir, sonra buraya geç. İki dosya paralel de yürüyebilir.
+Bu dosya, incelediğin kurumsal ilanların (on-prem/hibrit ML, LLM platformu, hibrit/çoklu bulut GPU platformu, on-prem agent platformu, AI veri mimarisi ve GenAI mühendisliği) önceliklerine göre hazırlandı. `EGZERSIZLER.md` temeli (deney takibi, DVC, test) verir; bu dosya ise ilandaki **platform** becerilerini hedefler. Önerilen yol: EGZERSIZLER Seviye 0–2'yi bitir, sonra buraya geç. İki dosya paralel de yürüyebilir.
 
 ## Bu dizüstünün gerçekleri
 
@@ -9,6 +9,85 @@ Bu dosya, incelediğin iki kurumsal ilanın (on-prem/hibrit ML ve LLM platformu)
 | NVIDIA GPU **yok** (yalnızca Intel tümleşik) | GPU konuları: yerelde **sahte GPU** (zamanlama, kota, operatör mantığı), gerçek CUDA/vLLM/TensorRT için **Colab/Kaggle** (ücretsiz T4) veya **Developer Sandbox** |
 | E: diskinde ~38 GB boş | Triton (~15 GB) ve vLLM imajlarını **yerelde çekme**. Her hafta `.\scripts\platform-down.ps1 -Prune` çalıştır. E:'de `Windows.old` klasörü var; Disk Temizleme → "Önceki Windows yüklemeleri" ile yer açabilirsin |
 | OpenShift yerelde ağır | Gerçek OpenShift ve OpenShift AI için ücretsiz **Red Hat Developer Sandbox** (30 gün, yenilenebilir). Yerelde aynı kavramları **kind** üzerinde öğren |
+
+## İlerleme durumu (Kasım 2026)
+
+| Alan | Durum | Kanıt |
+|---|---|---|
+| Temel ML yaşam döngüsü | ✅ | `src/`, MLflow registry, DVC, pytest, ruff |
+| AI Gateway + devre kesici (A1, A1+) | ✅ | `platform/gateway/`, 17 gateway testi |
+| GitHub Actions CI | ✅ | `.github/workflows/ci.yml` (yeşil) |
+| OpenShift dağıtımı (OS3) | ✅ | `scripts/openshift-deploy.ps1`, Route + TLS |
+| NetworkPolicy + HPA testi (OS2) | ✅ | `scripts/os2-test.ps1`, HPA 2→5 |
+| OpenShift AI workbench'te eğitim | ✅ | `wine-wb`, accuracy 1.0 |
+| ONNX dönüşümü | ✅ | `src/export_onnx.py` (uyum 1.0) |
+| Model serving (OS4) | ✅ 30.12.2026 | `scripts/os4-serve.ps1`, `platform/openshift-ai/` — S3 (rclone) + cluster içi eğitim Job'u + MLServer `wine-sklearn`, test `predict [0, 1, 2]` ~32 ms |
+| Diğer her şey | ⏳ | aşağıdaki alıştırmalar |
+
+**OS4'ten çıkan dersler (mülakatta anlat):**
+- **MinIO artık imaj yayınlamıyor:** `quay.io/minio/minio` ve `docker.io/minio/minio` çekilemedi. Aynı servis adı ve portta `rclone serve s3` ile S3 uyumlu depo kuruldu; bağlantı ve kod değişmedi.
+- **OVMS ağaç modellerini çalıştıramıyor:** skl2onnx çıktısındaki `ai.onnx.ml.TreeEnsembleClassifier` operatörünün OpenVINO'da dönüşüm kuralı yok. Doğru araç, sklearn/XGBoost/LightGBM için **MLServer** runtime'ı. OVMS derin öğrenme modelleri içindir.
+- **Pickle sürüm uyumu:** Model, sunucu imajındaki scikit-learn sürümüyle (1.9.0) eğitildi. Bunun için Job'un initContainer'ı sürümü sunucu imajından okuyor.
+- **Sihirbazın arkası:** Panodaki "Deploy model" bir `ServingRuntime` (şablondan kopya) ve bir `InferenceService` oluşturuyor. Bağlantı ise etiketli bir `Secret`; KServe S3 anotasyonlarıyla aynı Secret model indirmede de kullanılabiliyor.
+- **Sandbox sıfırlanır:** Süre dolup yeniden başlayınca proje boşaltıldı. Her şeyin script ve YAML olarak depoda olması, kurulumu dakikalar içinde geri getirdi.
+
+## İlan 3 eşleştirmesi (hibrit OpenShift + çoklu bulut + NVIDIA GPU)
+
+| İlan maddesi | Bu repoda karşılığı | Kapatan alıştırma |
+|---|---|---|
+| OpenShift + EKS/AKS/GKE/CCE | OS1–OS4 | **I4** (bulut K8s modülleri, yalnızca `plan`) |
+| CUDA, TensorRT, MIG | G1–G4 | **G3** kapasite dokümanı, **G4** TensorRT |
+| SageMaker / Azure ML / Vertex / ModelArts | — | **M1** (Azure ML), **M2** (kavram eşlemesi) |
+| MLflow, Kubeflow, Argo, GitLab CI | MLflow ✅, GitHub Actions ✅ | **C1** GitLab CI, **C3** Data Science Pipelines |
+| Triton, vLLM, KServe, FastAPI | FastAPI ✅, KServe/OVMS 🔄 | **K6** Triton (OpenShift AI, CPU), K4 vLLM |
+| Prometheus, Grafana, OTel, drift | metrikler ✅ | **O3** OTel tracing, **O4** drift |
+| Terraform / Ansible / Pulumi | iskelet ✅ | I1, I3, **I4** |
+| DVC, feature store, vektör DB | DVC ✅, Qdrant 🟡 | R1, **R3** (OpenShift AI içinde Feast) |
+| EX280 sertifikası | — | Red Hat Academy (öğrenci indirimi) |
+
+Dürüst sınırlar: fiziksel çoklu GPU kümesi, Ascend NPU ve 3–6 yıl deneyim laboratuvarda kanıtlanamaz. Bunlar için mülakatta kavramsal bilgi (G2, G3, M2) ve mevcut ops deneyimini "ağır iş yüklerini destekleyen DevOps" olarak anlatmak gerekir.
+
+## İlan 4–6 eşleştirmesi
+
+**İlan 4 — Agent platformu / LLMOps (on-prem, regüle sektör).** Şimdiye kadarki en uygun ilan: gateway, devre kesici, audit log, OpenShift ve gözlemlenebilirlik çalışmaları doğrudan bu ilanın diliyle örtüşüyor.
+
+| İlan maddesi | Karşılığı | Kapatan alıştırma |
+|---|---|---|
+| Agent'ları üretime almak: rollout, rollback, DR | HPA, PDB, rollout restart ✅ | **L7** canary + rollback + yedekleme |
+| vLLM: GPU, batching, quantization, LoRA, çoklu model | — | K4, **L1** |
+| Yük, stres ve soak testi; TTFT, ITL, kapasite planı | — | K1, **L6** (k6/Locust + GuideLLM) |
+| Token, maliyet, agent/tool-call trace telemetrisi | gateway metrikleri ✅ | O3, **L5** (Langfuse/Phoenix + OTel GenAI) |
+| Timeout, retry/backoff, devre kesici, kademeli bozulma | timeout + devre kesici ✅ | **L9** retry + fallback |
+| Agent/MCP kimlik doğrulama, secret, ağ izolasyonu, audit, PII | anahtar/rol, NetworkPolicy, audit ✅ | A2, A4, **L3** |
+| Agent runtime: tool calling, MCP, hafıza, guardrail, sandbox | — | **L3**, **L4** |
+| Golden path, SDK, CLI, düşük kodlu arayüz | script'ler 🟡 | **L8** |
+| Python + test, Helm/Operator, GPU scheduling | Python/pytest ✅, Kustomize ✅ | **L8** Helm, G1, G3 |
+| PostgreSQL, Redis, Kafka, async, gRPC | async FastAPI/httpx ✅ | A3 (Redis), **D1** (Kafka + Postgres) |
+| Artı puanlar: Langflow/Dify/n8n, air-gapped, Tekton/ArgoCD, chaos | — | L8, I2, **L7** (chaos) |
+
+**İlan 5 — AI veri mimarisi (Hadoop/Spark, gerçek zamanlı).** Bu ilan veri mühendisliği ağırlıklı ve 6 yıl Hadoop deneyimi istiyor. Laboratuvar bu açığı kapatamaz, ama MLOps/DataOps ve olay güdümlü mimari tarafı gösterilebilir.
+
+| İlan maddesi | Karşılığı | Kapatan alıştırma |
+|---|---|---|
+| Gerçek zamanlı, olay güdümlü mimari | — | **D1** Kafka |
+| Airflow / iş akışı yönetimi | DVC, KFP (C3) | **D2** Airflow |
+| Spark, Hive/Impala, Cloudera | — | **D3** (PySpark + kavramsal) |
+| Veri kalitesi, maliyet, SLA | — | **D4** veri kalitesi |
+| Docker/K8s, hibrit bulut, mikroservis | ✅ | — |
+| Java/Scala, GAN/RL | — | Laboratuvar dışı |
+
+**İlan 6 — GenAI mühendisi (Oredata).** LLM uygulaması geliştirme ağırlıklı.
+
+| İlan maddesi | Karşılığı | Kapatan alıştırma |
+|---|---|---|
+| LLM serving (vLLM/Triton/HF), GPU bellek, gecikme, eşzamanlılık | — | K4, K6, **L1**, G3 |
+| Quantization, batching, caching, model seçimi | — | **L1**, **L2** |
+| RAG: doküman işleme, embedding, arama, getirme kalitesi | Qdrant 🟡 | R1, R2, **L10** (RAG değerlendirme) |
+| Model seçimi ve yönlendirme (routing) | gateway yönlendirmesi ✅ | **L2** |
+| Agent, tool calling, dış sistem entegrasyonu | — | **L3**, **L4** |
+| Python, API, test, Git, CI/CD | ✅ | — |
+
+**Altı ilanın ortak çekirdeği:** OpenShift/Kubernetes, LLM serving (vLLM), RAG + vektör DB, gözlemlenebilirlik ve CI/CD. Sıralamada bunlara öncelik ver. Agent/MCP (İlan 4 ve 6) ikinci büyük kümeyi oluşturuyor.
 
 ## Yeni gelenler (bu klasörde)
 
@@ -98,6 +177,10 @@ Colab'da T4 GPU seç. `pip install vllm` ile kurup `Qwen/Qwen2.5-0.5B-Instruct` 
 Colab'da Triton Inference Server ile bir ONNX modeli servis et (wine modelini `skl2onnx` ile ONNX'e çevirebilirsin). **Dynamic batching** ve **model repository** yapısını öğren, `perf_analyzer` ile ölç.
 - **Bitti sayılır:** vLLM, Triton, KServe ve FastAPI'nin hangisinin ne zaman seçileceğini anlatan 1 sayfalık bir karar tablon var.
 
+**K6 — Triton (OpenShift AI, CPU)**
+OS4'teki ONNX modelini (`models/onnx/wine/1/model.onnx`) aynı MinIO bucket'ından Triton ile de sun. OpenShift AI'da hazır bir Triton runtime yoksa `ServingRuntime` nesnesini kendin tanımla (Triton imajı, `--model-repository=/mnt/models`). Triton, model klasöründe `config.pbtxt` ister: `platform: "onnxruntime_onnx"`, girdi `X` (FP32, [-1, 13]), çıktılar `label` ve `probabilities`. Dynamic batching'i aç.
+- **Bitti sayılır:** Aynı istek OVMS, Triton ve FastAPI'den aynı sınıfı döndürüyor ve üçünün p95 gecikmesi bir tabloda.
+
 ---
 
 ## 3 · On-Prem GPU Altyapısı ve NVIDIA Yığını
@@ -159,6 +242,14 @@ gitlab.com'da ücretsiz bir proje aç ve depoyu push et. `.gitlab-ci.yml` hattı
 Aynı hattı GitHub Actions'a taşı. Ardından eğitimi kind kümesinde **Argo Workflows** ile (ya da OpenShift AI'da Data Science Pipelines ile, ki o da KFP tabanlı) bir DAG olarak çalıştır.
 - **Bitti sayılır:** CI aracının neyi, iş akışı motorunun neyi yaptığını ayırt edebiliyorsun.
 
+**C3 — Data Science Pipelines (OpenShift AI)**
+`prepare → train → export_onnx → upload` adımlarını KFP v2 SDK ile bir pipeline olarak yaz ve OpenShift AI'a yükle. Bu pipeline'lar arka planda Argo Workflows ile çalışıyor. Haftalık bir zamanlanmış çalıştırma (CT) ekle. Bir kalite eşiği koy: f1 değeri eşiğin altındaysa upload adımı çalışmasın.
+- **Bitti sayılır:** Pipeline çalıştırması yeni bir model sürümünü MinIO'ya koyuyor ve deploy edilmiş model bunu yeniden yükleyince otomatik güncelleniyor.
+
+**I4 — Bulut Kubernetes modülleri (para harcamadan)**
+`platform/iac/terraform/cloud/` altında EKS (AWS) ve AKS (Azure) için küçük modüller yaz: VPC/VNet, node grubu, ayrı bir GPU node havuzu (taint ile), kayıt deposu (ECR/ACR). Sadece `terraform init`, `validate` ve `plan` çalıştır; `apply` yok. `tflint` ve `checkov` ile tara.
+- **Bitti sayılır:** Aynı uygulamanın on-prem (OpenShift) ve bulut (EKS/AKS) dağıtım farklarını tek sayfada gösterebiliyorsun.
+
 **I1 — Terraform**
 `platform\iac\terraform` içinde `terraform init` ve `terraform apply` çalıştır (`mlops-tf` adlı ikinci bir küme kurar, RAM'e dikkat et). `terraform plan` çıktısını oku, `enable_fake_gpu=false` ile farkı gör ve `destroy` et. State dosyasının ne olduğunu ve neden paylaşılan bir backend'de tutulduğunu öğren.
 - **Bitti sayılır:** `platform-up.ps1`'in yaptığı her şey (uygulama manifestleri dahil) Terraform'da tanımlı ve "neden immutable altyapı?" sorusuna cevabın var.
@@ -204,16 +295,90 @@ Bir `rag-api` servisi yaz: soru → Qdrant'tan bağlam → gateway üzerinden LL
 - **Bitti sayılır:** Bir yanıtın hangi dokümanlardan üretildiği gösteriliyor ve doküman güncellenince indeks yeniden üretiliyor.
 
 **R3 — Feature store (kavramsal ve küçük deneme)**
-Feast'i yerelde kur. Wine özelliklerini offline/online store'a yaz ve online servis sırasında çek. Training-serving skew'u feature store'un nasıl çözdüğünü açıkla.
+Feast'i yerelde ya da OpenShift AI'ın kendi feature store bileşeniyle (Feast tabanlı, panoda varsa) kur. Wine özelliklerini offline/online store'a yaz ve online servis sırasında çek. Training-serving skew'u feature store'un nasıl çözdüğünü açıkla.
 - **Bitti sayılır:** Feature store ile vektör veritabanının farkını anlatabiliyorsun.
 
 ---
 
 ## 8 · Fark Yaratanlar (düşük öncelik)
 
+**M1 — Azure ML (Azure for Students)**
+Öğrenci hesabıyla (kredi kartı gerekmez) Azure ML çalışma alanı aç. Wine modelini MLflow formatında kaydet ve bir **managed online endpoint** olarak yayınla. Gateway config'ine `wine-azure` arka ucunu ekle. İş bitince endpoint'i sil (kredi tüketir).
+- **Bitti sayılır:** Aynı istek gateway üzerinden OpenShift'e ve Azure'a yönlendirilebiliyor. Bu, hibrit topolojinin küçük bir kanıtı.
+
+**M2 — Bulut AI servisleri kavram eşlemesi**
+SageMaker, Azure ML, Vertex AI ve Huawei ModelArts için tek bir tablo hazırla: deney takibi, registry, eğitim işi, online/batch endpoint, pipeline, izleme. Her satırda OpenShift AI karşılığını da yaz. Ascend için CANN ↔ CUDA ve MindSpore/torch_npu ↔ PyTorch eşlemesini ekle.
+- **Bitti sayılır:** "Bu modeli Huawei Cloud'a taşısak neler değişir?" sorusuna yapılandırılmış bir cevabın var.
+
 - **Yönetilen bulut:** AWS SageMaker, Azure ML ya da Vertex AI'ın ücretsiz katmanında aynı wine modelini eğitip endpoint olarak yayınla. EKS/AKS/GKE ile kind arasındaki farkları not et.
 - **Huawei Cloud / Ascend:** ModelArts ve CANN mimarisini dokümandan oku. CUDA ile kavram eşlemesi yapan bir tablo hazırla.
 - **Dağıtık fine-tuning:** Kaggle'da 2×T4 ile küçük bir modelde DeepSpeed ZeRO-2 ile LoRA fine-tuning yap. Megatron-LM'in tensor ve pipeline paralelliğini kavramsal olarak açıkla.
+
+---
+
+## 9 · LLMOps ve Agent Platformu (İlan 4 ve 6)
+
+Kaynak notu: Yerelde Docker kullanılamıyor (E: diski arızalı). Bu bölüm Colab/Kaggle (GPU), OpenShift Sandbox (Redis, Postgres, MCP sunucusu, agent pod'ları) ve yerel Python (`uv`) üzerinde yürür.
+
+**L1 — vLLM derinleşme (Colab T4)**
+K4'ün devamı. Aynı modelin FP16 ve AWQ/GPTQ (4-bit) sürümlerini karşılaştır. `--max-num-seqs` ve `--enable-prefix-caching` ayarlarının etkisini ölç. Bir temel modele iki LoRA adaptörü yükleyip (`--enable-lora`) tek sunucudan iki "model" sun. Ölçümü **GuideLLM** ile yap.
+- **Bitti sayılır:** Quantization, batching ve prefix caching için "throughput / TTFT / bellek" tablon var ve "hangi durumda hangisi" sorusuna cevap verebiliyorsun.
+
+**L2 — Model yönlendirme ve önbellek (gateway)**
+Gateway'e kural tabanlı **router** ekle: kısa/basit istek küçük modele, uzun ya da "analiz" içeren istek büyük modele gitsin; ekip başına izinli modeller korunsun. Büyük model düşerse küçük modele **fallback** yapsın. Aynı istem için Redis'te TTL'li **yanıt önbelleği** tut.
+- **Bitti sayılır:** Router kararları `gateway_route_total{model,reason}` metriğinde görünüyor ve önbellek isabet oranı ölçülüyor.
+
+**L3 — MCP sunucusu (güvenli)**
+Python MCP SDK ile iki araç sunan bir MCP sunucusu yaz: `wine_predict` (gateway üzerinden) ve `runbook_search` (Qdrant). Bearer token ile kimlik doğrulama ekle. Her araç çağrısını audit log'a yaz; parametrelerdeki PII maskelensin. OpenShift'te ayrı bir pod olarak çalıştır ve NetworkPolicy ile yalnızca agent pod'larının erişmesine izin ver.
+- **Bitti sayılır:** Yetkisiz bir istemci 401 alıyor, yetkili agent aracı çağırabiliyor ve audit kaydında maskelenmiş parametreler görünüyor.
+
+**L4 — Agent runtime (LangGraph)**
+LangGraph ile bir agent yaz: LLM gateway üzerinden çağrılsın, araçları MCP'den gelsin (L3). Konuşma durumunu Postgres'te ya da Redis'te tutan bir checkpointer kullan. Giriş/çıkış guardrail'leri ekle (PII, yasaklı konu, araç izin listesi). Güvenilmeyen kod çalıştıran bir araç için ağı kapalı, kaynak sınırlı, kısa ömürlü bir Kubernetes Job kullan; mümkünse gVisor/Kata Containers kavramlarını not et.
+- **Bitti sayılır:** Agent'ın bir isteği hangi adımlarla, hangi araçlarla çözdüğü tek bir trace'te görünüyor (L5) ve guardrail testleri var.
+
+**L5 — LLM gözlemlenebilirliği**
+Langfuse'u (ya da Arize Phoenix'i) OpenShift'te self-hosted kur. Gateway ve agent'tan **OTel GenAI semantic conventions** ile span gönder: model, input/output token, süre, araç çağrıları. Gateway'e `gateway_tokens_total{team,model,direction}` ve token başına birim fiyatla `gateway_cost_total` metriklerini ekle. Logları JSON yapısında Loki'ye gönder.
+- **Bitti sayılır:** "Hangi ekip bu ay ne kadar token harcadı, en yavaş araç hangisi?" sorusunu bir Grafana panosundan cevaplayabiliyorsun.
+
+**L6 — Uçtan uca yük, stres ve soak testi**
+k6 (ya da Locust) ile senaryo yaz: agent → MCP → Qdrant → LLM. Üç profil çalıştır: yük (hedef RPS), stres (kırılma noktası) ve soak (1 saat sabit yük; bellek sızıntısı, bağlantı havuzu). TTFT ve ITL için GuideLLM sonuçlarını ekle. Darboğazı bul (GPU mu, vektör DB mi, gateway mi).
+- **Bitti sayılır:** "X eşzamanlı kullanıcı için Y GPU, Z replika gerekir" diyen bir kapasite planı dokümanın var.
+
+**L7 — Sıfır kesintili sürüm, geri alma, felaket kurtarma, chaos**
+Model/agent sürümleri için canary uygula: KServe `canaryTrafficPercent` ya da iki Deployment + ağırlıklı yönlendirme. Hata oranı eşiği aşılırsa otomatik rollback yapılsın (Argo Rollouts kavramı). MinIO bucket'ını ve MLflow veritabanını yedekleyip başka bir namespace'e geri yükle (Velero kavramı). Chaos denemesi: LLM pod'unu öldür; devre kesici, fallback ve PDB'nin davranışını gözle.
+- **Bitti sayılır:** RTO/RPO hedefi yazılı ve bir geri yükleme tatbikatıyla ölçülmüş.
+
+**L8 — Platform golden path**
+Ekiplerin yeni bir agent'ı tek komutla çıkarabilmesi için bir **Helm chart** (agent + MCP + NetworkPolicy + ServiceMonitor) ve `typer` ile bir `mlops` CLI yaz (`mlops agent new`, `mlops agent deploy`). İş birimleri için düşük kodlu bir arayüz dene: Langflow ya da Dify, gateway arkasında. Kısa bir "AI Engineer onboarding" dokümanı ekle.
+- **Bitti sayılır:** Sıfırdan bir agent 15 dakikada, güvenlik ayarları hazır olarak OpenShift'e çıkıyor.
+
+**L9 — Dayanıklılık tamamlama (gateway)**
+Devre kesiciye ek olarak jitter'lı üstel **retry** ekle; yalnızca idempotent çağrılar ve 502/503/timeout için çalışsın, toplam süre bütçesine saygı duysun. Kademeli bozulma ekle: LLM yoksa önbellekten ya da "şu an yanıt veremiyorum" şablonundan dön. Her davranış için test yaz.
+- **Bitti sayılır:** Arka uç %30 hata verirken istemci tarafı hata oranı ölçülebilir şekilde düşüyor.
+
+**L10 — RAG kalite değerlendirmesi**
+R2'deki RAG için bir soru-cevap test seti hazırla (20–50 soru). Getirme kalitesini (hit@k, MRR) ve cevap kalitesini (RAGAS ya da Langfuse eval) ölç. Chunk boyutu, hibrit arama (BM25 + vektör) ve reranker değişikliklerinin etkisini tabloya dök. Değerlendirmeyi CI'a bağla: kalite düşerse hat dursun.
+- **Bitti sayılır:** Bir değişikliğin RAG kalitesini iyileştirdiğini sayıyla kanıtlayabiliyorsun.
+
+---
+
+## 10 · Veri Mimarisi ve Gerçek Zamanlı İşleme (İlan 5)
+
+**D1 — Kafka ile olay güdümlü tahmin kaydı**
+OpenShift'te hafif bir Kafka çalıştır (Redpanda tek pod, ya da operatör varsa Strimzi). Gateway her tahmini bir `predictions` topic'ine yazsın. Bir tüketici bunları Postgres'e kaydetsin; drift işi (O4) buradan okusun.
+- **Bitti sayılır:** Gateway, Kafka kapalıyken de çalışmaya devam ediyor (asenkron, kayıpsız tampon ya da açıkça kabul edilmiş kayıp) ve tüketici gecikmesi (lag) metrik olarak izleniyor.
+
+**D2 — Airflow**
+Airflow'u yerelde (`uv` ile, standalone) kur. `prepare → validate → train → export_onnx → upload` DAG'ını yaz. KFP (C3) ile karşılaştır: hangisi veri işleri, hangisi ML işleri için daha uygun?
+- **Bitti sayılır:** İki orkestratörü artı ve eksileriyle anlatan bir karar notun var.
+
+**D3 — Spark ve Hadoop ekosistemi**
+PySpark'ı yerel modda çalıştır. Büyük bir açık veri setiyle (ör. NYC Taxi'nin bir ayı) özellik çıkar, Parquet olarak yaz ve partition stratejisini dene. Hive, Impala, HDFS ve YARN rollerini ve Cloudera mimarisini kavramsal olarak bir diyagramda göster.
+- **Bitti sayılır:** "Petabayt ölçeğinde bu iş nasıl ölçeklenir?" sorusuna partition, dosya formatı ve kaynak yönetimi üzerinden cevap verebiliyorsun.
+
+**D4 — Veri kalitesi (DataOps)**
+`prepare_data.py` çıktısına şema ve kalite kontrolleri ekle (pandera ya da Great Expectations): boş değer, aralık, dağılım. Kontrol başarısız olursa pipeline dursun ve kalite metriği Prometheus'a gitsin.
+- **Bitti sayılır:** Bozuk bir veri dosyası eğitimi durduruyor ve bunu gösteren bir testin var.
 
 ---
 
@@ -233,6 +398,19 @@ Feast'i yerelde kur. Wine özelliklerini offline/online store'a yaz ve online se
 | 10 | IaC + GitOps | I1, I2, I3 |
 | 11 | Gözlemlenebilirlik | O1, O3, O4 |
 | 12 | RAG + portfolyo | R1, R2, portfolyo README'si |
+
+**Devam planı (13–20. haftalar, İlan 4–6 için):**
+
+| Hafta | Odak | Alıştırmalar |
+|---|---|---|
+| 13 | LLM serving derinleşme | L1, L2 |
+| 14 | MCP + agent | L3, L4 |
+| 15 | LLM gözlemlenebilirliği | L5, O3 |
+| 16 | Performans ve kapasite | L6 |
+| 17 | Sürüm, DR, chaos, dayanıklılık | L7, L9 |
+| 18 | RAG kalitesi | L10 |
+| 19 | Veri katmanı | D1, D4 (D2/D3 opsiyonel) |
+| 20 | Golden path + portfolyo | L8, mimari diyagram, demo videosu |
 
 **Portfolyo:** Bu repoyu GitHub/GitLab'da herkese açık tut. README'ye bir mimari diyagram, `doctor.ps1` çıktısı, Grafana ekran görüntüsü, vLLM ölçüm tablosu ve GPU kapasite dokümanını koy. Mülakatta "OpenShift'te ne yaptın?" sorusuna bu repo üzerinden somut cevap verebilirsin.
 

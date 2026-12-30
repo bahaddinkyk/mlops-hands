@@ -1,0 +1,26 @@
+# OS4: wine RandomForest modelini MinIO'dan (s3://models/wine-sklearn/) MLServer ile sunar.
+# Klasorde model.joblib + model-settings.json var (wine-train-job.yaml yukler).
+# Kimlik: minio-models Secret'i (KServe s3 anotasyonlari) + wine-sa ServiceAccount.
+# Not: OpenShift AI bu surumde "RawDeployment" modunu "Standard" olarak adlandiriyor.
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: wine-sklearn
+  labels:
+    opendatahub.io/dashboard: "true"
+    modelClass: mlserver_sklearn.SKLearnModel
+  annotations:
+    serving.kserve.io/deploymentMode: RawDeployment
+    openshift.io/display-name: wine-sklearn
+spec:
+  predictor:
+    serviceAccountName: wine-sa
+    minReplicas: 1
+    maxReplicas: 1
+    model:
+      modelFormat: {name: sklearn, version: "1"}
+      runtime: mlserver-runtime
+      storageUri: s3://models/wine-sklearn
+      resources:
+        requests: {cpu: 200m, memory: 512Mi}
+        limits: {cpu: "1", memory: 1Gi}

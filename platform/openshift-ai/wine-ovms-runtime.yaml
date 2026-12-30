@@ -1,0 +1,38 @@
+# !!! KULLANILMIYOR (ders olarak duruyor) !!!
+# 30.12.2026 denemesi: OVMS bu modeli yukleyemedi:
+#   "No conversion rule found for operations: ai.onnx.ml.TreeEnsembleClassifier"
+# OpenVINO, skl2onnx'in agac (RandomForest) operatorlerini desteklemiyor.
+# Calisan yol: wine-mlserver-runtime.yaml + wine-sklearn-isvc.yaml (MLServer).
+# OVMS; derin ogrenme modelleri (OpenVINO IR, ONNX sinir aglari, TF, PyTorch) icin dogru secim.
+# OS4: OpenVINO Model Server (OVMS) icin ServingRuntime.
+# Panodaki "Deploy model" sihirbazinin olusturdugu nesnenin elle yazilmis karsiligi.
+# Imaj ve argumanlar OpenShift AI'in kendi "kserve-ovms" sablonundan alindi
+# (redhat-ods-applications/templates/kserve-ovms); registry.redhat.io cluster'da hazir.
+apiVersion: serving.kserve.io/v1alpha1
+kind: ServingRuntime
+metadata:
+  name: kserve-ovms
+  labels:
+    opendatahub.io/dashboard: "true"
+  annotations:
+    openshift.io/display-name: "OpenVINO Model Server (wine)"
+spec:
+  multiModel: false
+  protocolVersions: [v2, grpc-v2]
+  supportedModelFormats:
+    - {name: onnx, version: "1", autoSelect: true}
+  containers:
+    - name: kserve-container
+      image: registry.redhat.io/rhoai/odh-openvino-model-server-rhel9@sha256:0c9b26b1208f04764678ef103558b3501d77f490e28d417f197ddcd27825959f
+      args:
+        - --model_name={{.Name}}
+        - --model_path=/mnt/models
+        - --port=8001
+        - --rest_port=8888
+        - --file_system_poll_wait_seconds=0
+        - --metrics_enable
+      ports:
+        - {containerPort: 8888, protocol: TCP}
+      resources:
+        requests: {cpu: 200m, memory: 512Mi}
+        limits: {cpu: "1", memory: 1Gi}

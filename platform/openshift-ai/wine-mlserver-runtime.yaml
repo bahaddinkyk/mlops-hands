@@ -1,0 +1,39 @@
+# OS4: MLServer ServingRuntime (scikit-learn, XGBoost, LightGBM modelleri icin).
+# OpenShift AI'in kendi sablonundan alindi: redhat-ods-applications/templates/mlserver-runtime-template
+# Imaj ozeti (digest) OpenShift AI surumuyle degisebilir; guncellemek icin:
+#   oc get template mlserver-runtime-template -n redhat-ods-applications -o jsonpath='{.objects[0].spec.containers[0].image}'
+# DERS: OVMS (OpenVINO) skl2onnx'in agac operatorlerini (ai.onnx.ml.TreeEnsembleClassifier)
+# donusturemiyor. RandomForest gibi sklearn modelleri MLServer ile sunulur.
+apiVersion: serving.kserve.io/v1alpha1
+kind: ServingRuntime
+metadata:
+  name: mlserver-runtime
+  labels:
+    opendatahub.io/dashboard: "true"
+  annotations:
+    openshift.io/display-name: MLServer ServingRuntime for KServe
+    opendatahub.io/template-name: mlserver-runtime-template
+    opendatahub.io/serving-runtime-scope: global
+    serving.kserve.io/server-type: mlserver
+spec:
+  annotations:
+    opendatahub.io/kserve-runtime: mlserver
+    prometheus.io/path: /metrics
+    prometheus.io/port: "8082"
+  protocolVersions: [v2]
+  supportedModelFormats:
+    - {name: sklearn, version: "1"}
+    - {name: xgboost, version: "2"}
+    - {name: lightgbm, version: "4"}
+  containers:
+    - name: kserve-container
+      image: registry.redhat.io/rhoai/odh-mlserver-rhel9@sha256:8326edec3e2b08d112e5ebec0748f5f535888ec6480d061a11862aedb4ab2ec9
+      env:
+        - {name: MLSERVER_MODEL_IMPLEMENTATION, value: "{{.Labels.modelClass}}"}
+        - {name: MLSERVER_HTTP_PORT, value: "8080"}
+        - {name: MLSERVER_MODELS_DIR, value: /mnt/models}
+      ports:
+        - {containerPort: 8080, protocol: TCP}
+      resources:
+        requests: {cpu: 200m, memory: 512Mi}
+        limits: {cpu: "1", memory: 1Gi}

@@ -1,0 +1,26 @@
+# !!! KULLANILMIYOR (ders olarak duruyor) !!!
+# 30.12.2026 denemesi: OVMS bu modeli yukleyemedi:
+#   "No conversion rule found for operations: ai.onnx.ml.TreeEnsembleClassifier"
+# OpenVINO, skl2onnx'in agac (RandomForest) operatorlerini desteklemiyor.
+# Calisan yol: wine-mlserver-runtime.yaml + wine-sklearn-isvc.yaml (MLServer).
+# OVMS; derin ogrenme modelleri (OpenVINO IR, ONNX sinir aglari, TF, PyTorch) icin dogru secim.
+# OS4: ONNX wine modelini MinIO'dan (s3://models/wine/1/model.onnx) OVMS ile sunar.
+# S3 kimlik bilgileri: minio-models Secret'i (KServe s3 anotasyonlariyla) + wine-sa ServiceAccount.
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: wine-onnx
+  labels:
+    opendatahub.io/dashboard: "true"
+  annotations:
+    serving.kserve.io/deploymentMode: RawDeployment
+    openshift.io/display-name: wine-onnx
+spec:
+  predictor:
+    serviceAccountName: wine-sa
+    minReplicas: 1
+    maxReplicas: 1
+    model:
+      modelFormat: {name: onnx, version: "1"}
+      runtime: kserve-ovms
+      storageUri: s3://models/wine

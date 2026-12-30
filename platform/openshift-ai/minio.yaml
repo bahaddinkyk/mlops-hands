@@ -1,0 +1,64 @@
+# OS4: OpenShift AI model serving icin S3 uyumlu depo.
+# DERS: MinIO artik konteyner imaji yayinlamiyor. quay.io/minio/minio ve
+# docker.io/minio/minio bu cluster'dan cekilemedi (ImagePullBackOff / access denied).
+# Bu yuzden ayni isim ve portta "rclone serve s3" kullaniliyor (S3 API'si, boto3 ve
+# KServe storage-initializer ile uyumlu). Kaynak adlari "minio" olarak kaldi ki
+# baglanti (Connection) ve script'ler degismesin.
+# Sifre Secret'ta: minio-root (MINIO_ROOT_PASSWORD). scripts/os4-minio.ps1 olusturur.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: minio-data
+  labels: {app: minio}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 2Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minio
+  labels: {app: minio}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: minio}}
+  template:
+    metadata:
+      labels: {app: minio}
+    spec:
+      containers:
+        - name: minio
+          image: docker.io/rclone/rclone:latest
+          imagePullPolicy: IfNotPresent
+          args: [serve, s3, /data, --addr, ":9000", --auth-key, "minio,$(S3_SECRET)", --config, /tmp/rclone.conf]
+          env:
+            - name: S3_SECRET
+              valueFrom: {secretKeyRef: {name: minio-root, key: MINIO_ROOT_PASSWORD}}
+            - {name: HOME, value: /tmp}
+          ports:
+            - {containerPort: 9000, name: api}
+          readinessProbe:
+            tcpSocket: {port: 9000}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: minio-data}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minio
+  labels: {app: minio}
+spec:
+  selector: {app: minio}
+  ports:
+    - {name: api, port: 9000}
