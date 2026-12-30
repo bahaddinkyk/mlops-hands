@@ -23,6 +23,7 @@ Bu dosya, incelediğin kurumsal ilanların (on-prem/hibrit ML, LLM platformu, hi
 | ONNX dönüşümü | ✅ | `src/export_onnx.py` (uyum 1.0) |
 | Model serving (OS4) | ✅ 30.12.2026 | `scripts/os4-serve.ps1`, `platform/openshift-ai/` — S3 (rclone) + cluster içi eğitim Job'u + MLServer `wine-sklearn`, test `predict [0, 1, 2]` ~32 ms |
 | Gateway → OpenShift AI modeli (KServe V2) | ✅ 30.12.2026 | `v2_backends` (gateway), `gateway-e2e-test-job.yaml`: Route → gateway → `wine-classifier` + `wine-sklearn`, ikisi de `[0, 1, 2]` |
+| LLM serving (L1, CPU) | ✅ 30.12.2026 | `scripts/llm-serve.ps1`, `qwen-isvc.yaml`: Qwen2.5-0.5B-Instruct, vLLM (CPU) + gateway `/v1/chat/completions`, ~12–15 token/sn, Gen AI studio'da AI asset olarak listeleniyor; Playground (Tech Preview) sohbeti sandbox'ta HTTP 500 veriyor, istek Llama Stack'e ulaşmadan panonun arka ucunda düşüyor |
 | Diğer her şey | ⏳ | aşağıdaki alıştırmalar |
 
 **OS4'ten çıkan dersler (mülakatta anlat):**
@@ -32,6 +33,10 @@ Bu dosya, incelediğin kurumsal ilanların (on-prem/hibrit ML, LLM platformu, hi
 - **Sihirbazın arkası:** Panodaki "Deploy model" bir `ServingRuntime` (şablondan kopya) ve bir `InferenceService` oluşturuyor. Bağlantı ise etiketli bir `Secret`; KServe S3 anotasyonlarıyla aynı Secret model indirmede de kullanılabiliyor.
 - **Tek giriş noktası, farklı sunucular:** Gateway, istemcinin gönderdiği JSON listesini KServe V2 tensörüne çeviriyor. İstemci, modelin kendi FastAPI servisimizde mi yoksa OpenShift AI'da (MLServer) mı çalıştığını bilmiyor; aynı anahtar, aynı gövde, aynı yanıt biçimi. İlk ölçümde MLServer ~47 ms, wine-api ilk (soğuk) istekte ~2,3 sn (model ilk istekte yükleniyor; "warm-up" ya da başlangıçta yükleme ile düzelir).
 - **OpenShift rastgele UID:** Gateway imajı ilk denemede `Permission denied: /app/app.py` ile çöktü; dosyalar yalnızca sahibine okunabilirdi. Dockerfile'a `RUN chmod -R a+rX /app` eklendi.
+- **Görünmeyen kota tüketicisi:** KServe'in model indirme container'ına (storage-initializer) bu cluster'da 24 GiB bellek limiti veriliyor. Init container limiti pod'un kota hesabına girdiği için küçük bir sklearn modeli 30 GiB'lık kotanın 24 GiB'ını tüketti, LLM pod'u `exceeded quota` aldı. Modeller PVC'ye taşınıp `pvc://` ile sunulunca init container kalktı, kullanım 26 GiB → 9 GiB'a indi. Ders: kota sorunlarında `oc describe quota` + pod başına `limits` dökümü (init container'lar dahil).
+- **Dar kotada RollingUpdate takılır:** Yeni pod, eskisi kapanmadan kota istediği için açılamadı. LLM için `deploymentStrategy: Recreate` (kısa kesinti) ya da kota planında "surge" payı bırakmak gerekiyor.
+- **Playground bağlantısı = bir etiket:** "Add as AI asset endpoint" kutusu, InferenceService'e `opendatahub.io/genai-asset: "true"` etiketi koyuyor (panonun kodundan bulundu).
+- **0.5B model sınırları:** İngilizce cevaplar makul, Türkçe cevaplar zayıf. Model seçimi (L2: yönlendirme) ve GPU'da daha büyük model ihtiyacı burada somutlaşıyor.
 - **Sandbox sıfırlanır:** Süre dolup yeniden başlayınca proje boşaltıldı. Her şeyin script ve YAML olarak depoda olması, kurulumu dakikalar içinde geri getirdi.
 
 ## İlan 3 eşleştirmesi (hibrit OpenShift + çoklu bulut + NVIDIA GPU)

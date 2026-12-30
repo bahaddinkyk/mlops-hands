@@ -25,3 +25,13 @@ patches:
       - op: replace
         path: /spec/template/spec/containers/0/imagePullPolicy
         value: Always
+  # OpenShift AI'daki LLM (L1): vLLM ile sunulan "qwen" modeli
+  - target: {kind: Deployment, name: ai-gateway}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: LLM_BACKEND_URL, value: "http://qwen-predictor/v1"}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: LLM_MODELS, value: "qwen"}
+

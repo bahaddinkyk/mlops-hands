@@ -1,0 +1,45 @@
+# L1: Kucuk bir LLM'i (Qwen2.5-0.5B-Instruct, ~1 GB, Apache-2.0) Hugging Face'ten indirip
+# S3'e (s3://models/qwen/) koyar. S3 "model deposu"dur; sunum icin model-sync-pvc-job.yaml ile PVC'ye kopyalanir.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: llm-download-qwen
+spec:
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: download
+          image: docker.io/library/python:3.11-slim
+          envFrom: [{secretRef: {name: minio-models}}]
+          resources:
+            requests: {cpu: 200m, memory: 512Mi, ephemeral-storage: 3Gi}
+            limits: {cpu: "1", memory: 1Gi, ephemeral-storage: 5Gi}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+          command:
+            - bash
+            - -c
+            - |
+              set -e
+              export HOME=/tmp HF_HOME=/tmp/hf
+              python -m venv /tmp/v && . /tmp/v/bin/activate
+              pip install -q --no-cache-dir huggingface_hub boto3
+              python - <<'PYEOF'
+              import os, boto3
+              from huggingface_hub import snapshot_download
+              p = snapshot_download("Qwen/Qwen2.5-0.5B-Instruct", local_dir="/tmp/model",
+                                    allow_patterns=["*.json", "*.safetensors", "*.txt", "LICENSE"])
+              s3 = boto3.client("s3", endpoint_url=os.environ["AWS_S3_ENDPOINT"],
+                                aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
+                                aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"], region_name="us-east-1")
+              b = os.environ["AWS_S3_BUCKET"]
+              for root, _, files in os.walk(p):
+                  if "/.cache" in root:
+                      continue
+                  for f in files:
+                      full = os.path.join(root, f)
+                      s3.upload_file(full, b, "qwen/" + os.path.relpath(full, p)); print("yuklendi:", f)
+              PYEOF
+      volumes: [{name: tmp, emptyDir: {}}]

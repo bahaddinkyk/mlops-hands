@@ -1,0 +1,31 @@
+# L1: vLLM (CPU, x86) ServingRuntime - OpenShift AI sablonundan:
+#   redhat-ods-applications/templates/vllm-cpu-x86-runtime-template (vLLM v0.24.0)
+# GPU'lu bir cluster'da ayni yapi vllm-cuda-runtime-template ile kurulur (nvidia.com/gpu istenir).
+apiVersion: serving.kserve.io/v1alpha1
+kind: ServingRuntime
+metadata:
+  name: vllm-cpu-x86-runtime
+  labels:
+    opendatahub.io/dashboard: "true"
+  annotations:
+    openshift.io/display-name: vLLM CPU (x86) ServingRuntime for KServe
+    opendatahub.io/template-name: vllm-cpu-x86-runtime-template
+    opendatahub.io/serving-runtime-scope: global
+    opendatahub.io/apiProtocol: REST
+spec:
+  annotations:
+    opendatahub.io/kserve-runtime: vllm
+    prometheus.io/path: /metrics
+    prometheus.io/port: "8080"
+  multiModel: false
+  supportedModelFormats:
+    - {name: vLLM, autoSelect: true}
+  containers:
+    - name: kserve-container
+      image: registry.redhat.io/rhaii/vllm-cpu-rhel9@sha256:a30f7af1c833e1f1342c37694e5e3c25be901a1d36d6b2e74cb21a8e523a1277
+      command: [python, -m, vllm.entrypoints.openai.api_server]
+      args: ["--port=8080", "--model=/mnt/models", "--served-model-name={{.Name}}"]
+      env:
+        - {name: HF_HOME, value: /tmp/hf_home}
+      ports:
+        - {containerPort: 8080, protocol: TCP}

@@ -1,0 +1,32 @@
+# L1: Qwen2.5-0.5B-Instruct, vLLM (CPU) ile OpenAI uyumlu API olarak sunulur.
+#   http://qwen-predictor/v1/chat/completions   (model adi: "qwen")
+# Gateway: LLM_BACKEND_URL=http://qwen-predictor/v1  LLM_MODELS=qwen
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: qwen
+  labels:
+    opendatahub.io/dashboard: "true"
+    # Panodaki "Add as AI asset endpoint" kutusunun karsiligi -> Gen AI studio / Playground'da gorunur
+    opendatahub.io/genai-asset: "true"
+  annotations:
+    serving.kserve.io/deploymentMode: RawDeployment
+    openshift.io/display-name: qwen (Qwen2.5-0.5B-Instruct)
+    opendatahub.io/genai-use-case: Genel sohbet / MLOps hands-on demo
+spec:
+  predictor:
+    # Kota dar (requests.cpu=3): RollingUpdate eski+yeni pod'u ayni anda ister -> "exceeded quota".
+    # Recreate once eskiyi kapatir (kisa kesinti kabul edilerek).
+    deploymentStrategy: {type: Recreate}
+    minReplicas: 1
+    maxReplicas: 1
+    model:
+      modelFormat: {name: vLLM}
+      runtime: vllm-cpu-x86-runtime
+      storageUri: pvc://model-qwen/qwen
+      args: ["--max-model-len=2048", "--max-num-seqs=8"]
+      env:
+        - {name: VLLM_CPU_KVCACHE_SPACE, value: "1"}   # GB; KV cache icin ayrilan bellek
+      resources:
+        requests: {cpu: 1500m, memory: 4Gi}
+        limits: {cpu: "4", memory: 6Gi}

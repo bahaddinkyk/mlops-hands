@@ -1,0 +1,53 @@
+# L1 uctan uca test: Route (HTTPS) -> AI Gateway -> vLLM (qwen)
+#   - sohbet anahtari (chat rolu) ile 200 + yanit, token kullanimi ve sure
+#   - tahmin anahtari (predict rolu) ile 403
+#   - max_tokens gateway'de sinirlanir (max_tokens_cap)
+# Calistir: oc apply -f platform/openshift-ai/llm-e2e-test-job.yaml ; oc logs -f job/llm-e2e-test
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: llm-e2e-test
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: test
+          image: docker.io/library/python:3.11-slim
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+          command:
+            - python
+            - -c
+            - |
+              import json, time, urllib.request, urllib.error
+              BASE = "https://ai-gateway-rhelbt34-dev.apps.rm3.7wse.p1.openshiftapps.com"
+              def chat(key, content, max_tokens=64):
+                  body = {"model": "qwen", "max_tokens": max_tokens, "temperature": 0,
+                          "messages": [{"role": "system", "content": "Kisa ve net cevap ver."},
+                                       {"role": "user", "content": content}]}
+                  req = urllib.request.Request(BASE + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                               headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
+                  t = time.time()
+                  try:
+                      with urllib.request.urlopen(req, timeout=90) as r:
+                          return r.status, json.loads(r.read()), time.time() - t
+                  except urllib.error.HTTPError as e:
+                      return e.code, e.read().decode()[:150], time.time() - t
+              s, b, _ = chat("demo-predict-key", "merhaba")
+              print("predict anahtari ile sohbet:", s, "(beklenen 403)")
+              for q in ["What is MLOps? Answer in one sentence.", "Kubernetes nedir? Tek cumle."]:
+                  s, b, dt = chat("demo-chat-key", q)
+                  if s == 200:
+                      u = b.get("usage", {})
+                      print(f"\nSORU : {q}\nYANIT: {b['choices'][0]['message']['content'].strip()}")
+                      print(f"durum {s} | sure {dt:.1f} sn | token: girdi {u.get('prompt_tokens')}, cikti {u.get('completion_tokens')}"
+                            f" | ~{(u.get('completion_tokens') or 0) / dt:.1f} token/sn")
+                  else:
+                      print("HATA:", s, b)
+              s, b, _ = chat("demo-chat-key", "1'den 1000'e kadar say.", max_tokens=5000)
+              print("\nmax_tokens=5000 istendi -> uretilen:", (b.get("usage") or {}).get("completion_tokens") if s == 200 else b,
+                    "(gateway siniri 512)")

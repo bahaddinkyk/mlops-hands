@@ -1,0 +1,54 @@
+# S3'teki modelleri sunum disklerine (PVC) kopyalar:
+#   s3://models/wine-sklearn/ -> model-wine:/wine-sklearn
+#   s3://models/qwen/         -> model-qwen:/qwen
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: model-sync-pvc
+spec:
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: sync
+          image: docker.io/library/python:3.11-slim
+          envFrom: [{secretRef: {name: minio-models}}]
+          resources:
+            requests: {cpu: 200m, memory: 256Mi}
+            limits: {cpu: "1", memory: 768Mi}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: wine, mountPath: /pvc/wine}
+            - {name: qwen, mountPath: /pvc/qwen}
+          command:
+            - bash
+            - -c
+            - |
+              set -e
+              export HOME=/tmp
+              python -m venv /tmp/v && . /tmp/v/bin/activate
+              pip install -q --no-cache-dir boto3
+              python - <<'PYEOF'
+              import os, boto3
+              s3 = boto3.client("s3", endpoint_url=os.environ["AWS_S3_ENDPOINT"],
+                                aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
+                                aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"], region_name="us-east-1")
+              b = os.environ["AWS_S3_BUCKET"]
+              for prefix, dest in (("wine-sklearn/", "/pvc/wine/wine-sklearn"), ("qwen/", "/pvc/qwen/qwen")):
+                  os.makedirs(dest, exist_ok=True)
+                  for o in s3.list_objects_v2(Bucket=b, Prefix=prefix).get("Contents", []):
+                      target = os.path.join(dest, o["Key"][len(prefix):])
+                      os.makedirs(os.path.dirname(target), exist_ok=True)
+                      s3.download_file(b, o["Key"], target)
+                      print("kopyalandi:", o["Key"], o["Size"])
+              PYEOF
+              # PVC koku bizim degil (chmod izni yok); sadece kendi klasorlerimiz
+              chmod -R a+rX /pvc/wine/wine-sklearn /pvc/qwen/qwen
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - name: wine
+          persistentVolumeClaim: {claimName: model-wine}
+        - name: qwen
+          persistentVolumeClaim: {claimName: model-qwen}

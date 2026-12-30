@@ -228,3 +228,24 @@ def test_v2_bozuk_yanit_502():
     with pytest.raises(gw.HTTPException) as e:
         gw.from_v2_response({"yanlis": 1})
     assert e.value.status_code == 502
+
+
+# --------------------------------------------------------------------------- LLM ayarlari
+def test_llm_modelleri_ortam_degiskeniyle_ezilir(monkeypatch):
+    monkeypatch.setenv("LLM_MODELS", "qwen,granite")
+    s = gw.load_settings()
+    assert s.llm_models == {"qwen", "granite"}
+    assert s.llm_timeout_s == 60
+
+
+def test_chat_istegi_llm_zaman_asimiyla_gider(client):
+    seen = {}
+
+    def llm(request: httpx.Request) -> httpx.Response:
+        seen["timeout"] = request.extensions.get("timeout")
+        return httpx.Response(200, json={"choices": []})
+
+    gw.app.state.http = httpx.AsyncClient(timeout=3, transport=httpx.MockTransport(llm))
+    r = client.post("/v1/chat/completions", headers=CHAT, json={"model": "qwen2.5:0.5b", "messages": []})
+    assert r.status_code == 200
+    assert seen["timeout"]["read"] == 60

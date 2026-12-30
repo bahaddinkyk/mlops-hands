@@ -64,6 +64,7 @@ class Settings:
     llm_url: str | None
     llm_models: set[str]
     max_tokens_cap: int = 512
+    llm_timeout_s: float = 60.0      # LLM yaniti (ozellikle CPU'da) klasik modelden cok daha uzun surer
     timeout_s: float = 30.0
     max_batch: int = 100
     circuit_failures: int = 3        # ust uste bu kadar hatada devre acilir
@@ -102,8 +103,10 @@ def load_settings() -> Settings:
         backends={m: _env_url(m, url) for m, url in (raw.get("backends") or {}).items()},
         v2_backends=_load_v2_backends(raw.get("v2_backends") or {}),
         llm_url=os.environ.get("LLM_BACKEND_URL", llm.get("url")),
-        llm_models=set(llm.get("models", [])),
+        llm_models=set(filter(None, os.environ["LLM_MODELS"].split(","))) if os.environ.get("LLM_MODELS")
+        else set(llm.get("models", [])),
         max_tokens_cap=int(llm.get("max_tokens_cap", 512)),
+        llm_timeout_s=float(llm.get("timeout_s", 60)),
         timeout_s=float(raw.get("timeout_s", 30)),
         max_batch=int(raw.get("max_batch", 100)),
         circuit_failures=int((raw.get("circuit") or {}).get("failures", 3)),
@@ -248,14 +251,16 @@ async def observe(request: Request, call_next):
                                  "ms": round(dur * 1000, 1)}))
 
 
-async def forward(client: httpx.AsyncClient, model: str, url: str, payload: Any, rid: str):
+async def forward(client: httpx.AsyncClient, model: str, url: str, payload: Any, rid: str,
+                  timeout: float | None = None):
     breaker: CircuitBreaker = app.state.breaker
     if not breaker.allow(model):
         CIRCUIT_REJECTED.labels(model).inc()
         raise HTTPException(503, f"'{model}' gecici olarak devre disi (arka uc hata veriyor)",
                             headers={"Retry-After": str(breaker.retry_after(model))})
     try:
-        r = await client.post(url, json=payload, headers={"x-request-id": rid})
+        kwargs = {"timeout": timeout} if timeout else {}
+        r = await client.post(url, json=payload, headers={"x-request-id": rid}, **kwargs)
     except httpx.HTTPError as exc:
         UPSTREAM_ERRORS.labels(model).inc()
         breaker.failure(model)
@@ -372,4 +377,4 @@ async def chat(request: Request, key: Key, client: Http):
         raise HTTPException(400, "Stream bu surumde desteklenmiyor (alistirma A4)")
     body["max_tokens"] = min(int(body.get("max_tokens") or s.max_tokens_cap), s.max_tokens_cap)
     return await forward(client, model, f"{s.llm_url.rstrip('/')}/chat/completions", body,
-                         request.state.rid)
+                         request.state.rid, timeout=s.llm_timeout_s)

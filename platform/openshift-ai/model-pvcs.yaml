@@ -1,0 +1,22 @@
+# Model diskleri (PVC). KServe "pvc://" kaynagindan okurken storage-initializer kullanilmaz.
+# DERS (30.12.2026): Bu cluster'da storage-initializer'a varsayilan 24Gi bellek LIMITI veriliyor.
+# Init container'in limiti pod'un kota hesabina dahil -> tek bir S3'ten okuyan model 30Gi'lik
+# sandbox kotasinin 24Gi'sini tuketti, LLM pod'u "exceeded quota" ile acilamadi.
+# PVC'ye gecince kota kullanimi 26Gi -> 9Gi dustu.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: model-wine
+  labels: {opendatahub.io/dashboard: "true"}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: model-qwen
+  labels: {opendatahub.io/dashboard: "true"}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 3Gi}}

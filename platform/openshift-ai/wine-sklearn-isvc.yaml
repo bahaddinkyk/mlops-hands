@@ -1,6 +1,7 @@
-# OS4: wine RandomForest modelini MinIO'dan (s3://models/wine-sklearn/) MLServer ile sunar.
-# Klasorde model.joblib + model-settings.json var (wine-train-job.yaml yukler).
-# Kimlik: minio-models Secret'i (KServe s3 anotasyonlari) + wine-sa ServiceAccount.
+# OS4: wine RandomForest modelini MLServer ile sunar.
+# Model once S3'e yuklenir (wine-train-job.yaml), sonra PVC'ye kopyalanir (model-sync-pvc-job.yaml).
+# Neden pvc:// ? s3:// kullanildiginda storage-initializer'in 24Gi limiti kotayi tuketiyordu (model-pvcs.yaml).
+# S3'ten dogrudan okumak icin: storageUri: s3://models/wine-sklearn  (+ serviceAccountName: wine-sa)
 # Not: OpenShift AI bu surumde "RawDeployment" modunu "Standard" olarak adlandiriyor.
 apiVersion: serving.kserve.io/v1beta1
 kind: InferenceService
@@ -14,13 +15,12 @@ metadata:
     openshift.io/display-name: wine-sklearn
 spec:
   predictor:
-    serviceAccountName: wine-sa
     minReplicas: 1
     maxReplicas: 1
     model:
       modelFormat: {name: sklearn, version: "1"}
       runtime: mlserver-runtime
-      storageUri: s3://models/wine-sklearn
+      storageUri: pvc://model-wine/wine-sklearn
       resources:
         requests: {cpu: 200m, memory: 512Mi}
         limits: {cpu: "1", memory: 1Gi}
