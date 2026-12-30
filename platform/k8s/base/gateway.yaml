@@ -28,6 +28,8 @@ spec:
           env:
             - {name: GATEWAY_CONFIG, value: /etc/gateway/config.yaml}
             - {name: BACKEND_WINE_CLASSIFIER, value: "http://wine-api:8000"}
+            # OpenShift AI'daki KServe modeli (OS4). Yoksa sadece bu modele gelen istekler 502 alir.
+            - {name: BACKEND_WINE_SKLEARN, value: "http://wine-sklearn-predictor"}
             - {name: LLM_BACKEND_URL, value: "http://host.docker.internal:11434/v1"}
           volumeMounts:
             - {name: config, mountPath: /etc/gateway, readOnly: true}

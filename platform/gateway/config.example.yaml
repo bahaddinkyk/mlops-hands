@@ -16,6 +16,19 @@ circuit:
 backends:
   wine-classifier: http://127.0.0.1:8000
 
+# KServe V2 / Open Inference Protocol konusan model sunuculari (OpenShift AI, MLServer, Triton).
+# Istemci ayni JSON listesini gonderir; gateway onu V2 tensorune cevirir (ozellik sirasi asagida).
+# Ortam degiskeniyle ezilebilir: BACKEND_WINE_SKLEARN=http://wine-sklearn-predictor
+v2_backends:
+  wine-sklearn:
+    url: http://127.0.0.1:8090
+    model_name: wine-sklearn
+    input_name: X
+    datatype: FP64
+    features: [alcohol, malic_acid, ash, alcalinity_of_ash, magnesium, total_phenols, flavanoids,
+               nonflavanoid_phenols, proanthocyanins, color_intensity, hue,
+               od280_od315_of_diluted_wines, proline]
+
 # OpenAI uyumlu LLM arka ucu (Ollama, vLLM, OpenShift AI model sunucusu...)
 # Ortam degiskeniyle ezilebilir: LLM_BACKEND_URL=http://host.docker.internal:11434/v1
 llm:
@@ -27,7 +40,7 @@ keys:
   - name: team-analytics          # anahtar: demo-predict-key
     sha256: bdeb134e81380eaf5875977131ce713031cbd5dc845297a0acfaa5483fb99882
     roles: [predict]
-    models: [wine-classifier]
+    models: [wine-classifier, wine-sklearn]
     rate_per_min: 120
   - name: team-chatbot            # anahtar: demo-chat-key
     sha256: f1eefe40ea727c7199f969578bf94bbc10411d36d7c70e62d4af33ba17964972
@@ -42,5 +55,5 @@ keys:
   - name: ekip-bahaddin           # anahtar make_key ile uretildi; duz hali config'te tutulmaz
     sha256: 63248aac3178018cb08ef6bd16c83dc9f415b2094199ecb07c1da60692192294
     roles: [predict]
-    models: [wine-classifier]
+    models: [wine-classifier, wine-sklearn]
     rate_per_min: 60

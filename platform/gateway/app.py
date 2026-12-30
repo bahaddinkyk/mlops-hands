@@ -6,6 +6,8 @@ Ne yapar:
   * Yetkilendirme    : Her anahtarin rolleri (predict, chat, admin) ve izinli modelleri vardir.
   * Hiz sinirlama    : Anahtar basina dakikalik token bucket (bellekte; uretimde Redis).
   * Yonlendirme      : Klasik ML -> /v1/models/{model}/predict
+                       (arka uc: kendi FastAPI servisimiz ya da KServe V2 / Open Inference
+                        Protocol konusan bir model sunucusu - OpenShift AI, MLServer, Triton)
                        LLM (OpenAI uyumlu, Ollama/vLLM) -> /v1/chat/completions
   * Devre kesici     : Ust uste hata veren arka uca bir sure hic gitmez, hemen 503 doner
                        (circuit breaker: kapali -> acik -> yari acik -> kapali).
@@ -66,7 +68,26 @@ class Settings:
     max_batch: int = 100
     circuit_failures: int = 3        # ust uste bu kadar hatada devre acilir
     circuit_cooldown_s: float = 15.0  # acik kalma suresi; sonra 1 deneme istegi gecer
+    v2_backends: dict[str, dict[str, Any]] = field(default_factory=dict)  # KServe V2 arka uclari
     extra: dict[str, Any] = field(default_factory=dict)
+
+
+def _env_url(model: str, default: str) -> str:
+    return os.environ.get(f"BACKEND_{model.upper().replace('-', '_')}", default)
+
+
+def _load_v2_backends(raw: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """v2_backends: {model: {url, model_name, input_name, datatype, features: [...]}}"""
+    out: dict[str, dict[str, Any]] = {}
+    for model, cfg in raw.items():
+        out[model] = {
+            "url": _env_url(model, cfg["url"]).rstrip("/"),
+            "model_name": cfg.get("model_name", model),
+            "input_name": cfg.get("input_name", "X"),
+            "datatype": cfg.get("datatype", "FP64"),
+            "features": list(cfg["features"]),
+        }
+    return out
 
 
 def load_settings() -> Settings:
@@ -78,8 +99,8 @@ def load_settings() -> Settings:
     llm = raw.get("llm", {}) or {}
     return Settings(
         keys=keys,
-        backends={m: os.environ.get(f"BACKEND_{m.upper().replace('-', '_')}", url)
-                  for m, url in (raw.get("backends") or {}).items()},
+        backends={m: _env_url(m, url) for m, url in (raw.get("backends") or {}).items()},
+        v2_backends=_load_v2_backends(raw.get("v2_backends") or {}),
         llm_url=os.environ.get("LLM_BACKEND_URL", llm.get("url")),
         llm_models=set(llm.get("models", [])),
         max_tokens_cap=int(llm.get("max_tokens_cap", 512)),
@@ -265,6 +286,12 @@ async def readyz(client: Http):
             checks[model] = (await client.get(f"{base}/health")).status_code == 200
         except httpx.HTTPError:
             checks[model] = False
+    for model, cfg in s.v2_backends.items():
+        try:
+            r = await client.get(f"{cfg['url']}/v2/models/{cfg['model_name']}/ready")
+            checks[model] = r.status_code == 200
+        except httpx.HTTPError:
+            checks[model] = False
     ok = all(checks.values()) if checks else False
     return Response(json.dumps({"ready": ok, "backends": checks}), status_code=200 if ok else 503,
                     media_type="application/json")
@@ -278,7 +305,7 @@ def metrics():
 @app.get("/v1/models")
 def list_models(key: Key):
     s = app.state.settings
-    every = list(s.backends) + sorted(s.llm_models)
+    every = list(s.backends) + list(s.v2_backends) + sorted(s.llm_models)
     allowed = every if "*" in key.models else [m for m in every if m in key.models]
     return {"data": [{"id": m, "type": "chat" if m in s.llm_models else "predict"} for m in allowed]}
 
@@ -288,14 +315,48 @@ async def predict(model: str, request: Request, key: Key, client: Http):
     request.state.model = model
     require(key, "predict", model)
     s = app.state.settings
-    if model not in s.backends:
+    if model not in s.backends and model not in s.v2_backends:
         raise HTTPException(404, f"Model bulunamadi: {model}")
     body = await request.json()
     if not isinstance(body, list) or not body:
         raise HTTPException(422, "Govde bos olmayan bir liste olmali")
     if len(body) > s.max_batch:
         raise HTTPException(413, f"En fazla {s.max_batch} kayit gonderilebilir")
+    if model in s.v2_backends:
+        cfg = s.v2_backends[model]
+        payload = to_v2_request(body, cfg)
+        out = await forward(client, model, f"{cfg['url']}/v2/models/{cfg['model_name']}/infer",
+                            payload, request.state.rid)
+        return from_v2_response(out)
     return await forward(client, model, f"{s.backends[model]}/predict", body, request.state.rid)
+
+
+def to_v2_request(rows: list[Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    """[{ozellik: deger}, ...] -> KServe V2 (Open Inference Protocol) tensor istegi.
+
+    Istemci her iki arka uc turune de ayni govdeyi gonderir; ozellik sirasi config'ten gelir."""
+    feats = cfg["features"]
+    data: list[float] = []
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise HTTPException(422, f"{i}. kayit bir nesne olmali")
+        missing = [f for f in feats if f not in row]
+        if missing:
+            raise HTTPException(422, f"{i}. kayitta eksik ozellik: {', '.join(missing)}")
+        try:
+            data.extend(float(row[f]) for f in feats)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(422, f"{i}. kayitta sayi olmayan deger") from exc
+    return {"inputs": [{"name": cfg["input_name"], "shape": [len(rows), len(feats)],
+                        "datatype": cfg["datatype"], "data": data}]}
+
+
+def from_v2_response(out: dict[str, Any]) -> dict[str, Any]:
+    """V2 yanitinin ilk ciktisini, kendi servisimizle ayni bicime cevirir."""
+    try:
+        return {"predictions": list(out["outputs"][0]["data"])}
+    except (KeyError, IndexError, TypeError) as exc:
+        raise HTTPException(502, "Arka uc yaniti beklenen V2 biciminde degil") from exc
 
 
 @app.post("/v1/chat/completions")

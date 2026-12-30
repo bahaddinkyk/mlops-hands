@@ -1,0 +1,60 @@
+# Yerel bilgisayar gerektirmeyen derleme (30.12.2026'da tarayicidan kuruldu).
+# wine-api: GitHub'daki koddan derlenir; model derleme sirasinda egitilir (model.joblib depoda yok).
+# ai-gateway: binary derleme (scripts\openshift-deploy.ps1 ya da `oc start-build ai-gateway --from-dir platform/gateway`).
+# Uygulamak: oc apply -f platform\k8s\overlays\openshift\builds-git.yaml ; oc start-build wine-api --follow
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: wine-api
+  labels: {app.kubernetes.io/part-of: mlops-hands}
+spec:
+  lookupPolicy: {local: true}
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: ai-gateway
+  labels: {app.kubernetes.io/part-of: mlops-hands}
+spec:
+  lookupPolicy: {local: true}
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: wine-api
+  labels: {app.kubernetes.io/part-of: mlops-hands}
+spec:
+  runPolicy: Serial
+  source:
+    type: Git
+    git: {uri: "https://github.com/bahaddinkyk/mlops-hands.git", ref: main}
+    dockerfile: |
+      FROM docker.io/library/python:3.11-slim
+      WORKDIR /app
+      # scikit-learn surumu modeli egittigimiz surumle ayni (pickle uyumu). Model derleme sirasinda egitilir.
+      RUN pip install --no-cache-dir fastapi "uvicorn[standard]" "scikit-learn==1.9.1" pandas joblib pyyaml mlflow
+      COPY src/ src/
+      COPY params.yaml .
+      RUN export MLFLOW_TRACKING_URI=sqlite:////tmp/mlflow.db && python src/prepare_data.py && python src/train.py \
+       && rm -rf mlruns /tmp/mlflow.db && pip uninstall -y mlflow mlflow-skinny >/dev/null 2>&1 || true
+      EXPOSE 8000
+      CMD ["uvicorn", "src.serve:app", "--host", "0.0.0.0", "--port", "8000"]
+  strategy: {type: Docker, dockerStrategy: {}}
+  output: {to: {kind: ImageStreamTag, name: "wine-api:latest"}}
+  resources:
+    requests: {cpu: 500m, memory: 1Gi}
+    limits: {cpu: "2", memory: 2Gi}
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: ai-gateway
+  labels: {app.kubernetes.io/part-of: mlops-hands}
+spec:
+  runPolicy: Serial
+  source: {type: Binary, binary: {}}
+  strategy: {type: Docker, dockerStrategy: {}}
+  output: {to: {kind: ImageStreamTag, name: "ai-gateway:latest"}}
+  resources:
+    requests: {cpu: 200m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1Gi}

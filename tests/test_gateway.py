@@ -16,6 +16,15 @@ def backend(request: httpx.Request) -> httpx.Response:
     if request.url.path == "/predict":
         import json
         return httpx.Response(200, json={"predictions": [1] * len(json.loads(request.content))})
+    if request.url.path == "/v2/models/wine-sklearn/ready":
+        return httpx.Response(200)
+    if request.url.path == "/v2/models/wine-sklearn/infer":
+        import json
+        inp = json.loads(request.content)["inputs"][0]
+        n, f = inp["shape"]
+        assert inp["name"] == "X" and inp["datatype"] == "FP64" and len(inp["data"]) == n * f
+        return httpx.Response(200, json={"model_name": "wine-sklearn", "outputs": [
+            {"name": "predict", "shape": [n, 1], "datatype": "INT64", "data": [2] * n}]})
     if request.url.path.endswith("/chat/completions"):
         import json
         body = json.loads(request.content)
@@ -103,7 +112,7 @@ def test_arka_uc_coktuyse_502(client):
 
 def test_model_listesi_anahtara_gore_filtrelenir(client):
     ids = [m["id"] for m in client.get("/v1/models", headers=PREDICT).json()["data"]]
-    assert ids == ["wine-classifier"]
+    assert ids == ["wine-classifier", "wine-sklearn"]
 
 
 def test_readyz_ve_metrikler(client):
@@ -187,3 +196,35 @@ def test_ekip_bahaddin_anahtari_tanimli():
     assert "ekip-bahaddin" in keys
     assert keys["ekip-bahaddin"].roles == {"predict"}
     assert keys["ekip-bahaddin"].sha256 != hashlib.sha256(b"").hexdigest()
+
+
+# --------------------------------------------------------------------------- KServe V2 arka ucu
+FULL_ROW = {"alcohol": 14.23, "malic_acid": 1.71, "ash": 2.43, "alcalinity_of_ash": 15.6,
+            "magnesium": 127, "total_phenols": 2.8, "flavanoids": 3.06, "nonflavanoid_phenols": 0.28,
+            "proanthocyanins": 2.29, "color_intensity": 5.64, "hue": 1.04,
+            "od280_od315_of_diluted_wines": 3.92, "proline": 1065}
+
+
+def test_v2_arka_uc_ayni_govdeyle_cagrilir(client):
+    r = client.post("/v1/models/wine-sklearn/predict", json=[FULL_ROW, FULL_ROW], headers=PREDICT)
+    assert r.status_code == 200
+    assert r.json() == {"predictions": [2, 2]}
+
+
+def test_v2_eksik_ozellik_422(client):
+    r = client.post("/v1/models/wine-sklearn/predict", json=[ROW], headers=PREDICT)
+    assert r.status_code == 422
+    assert "eksik ozellik" in r.json()["detail"]
+
+
+def test_v2_istek_donusumu_ozellik_sirasini_korur():
+    cfg = {"features": ["b", "a"], "input_name": "X", "datatype": "FP64"}
+    req = gw.to_v2_request([{"a": 1, "b": 2}, {"a": 3, "b": 4}], cfg)
+    assert req["inputs"][0]["shape"] == [2, 2]
+    assert req["inputs"][0]["data"] == [2.0, 1.0, 4.0, 3.0]
+
+
+def test_v2_bozuk_yanit_502():
+    with pytest.raises(gw.HTTPException) as e:
+        gw.from_v2_response({"yanlis": 1})
+    assert e.value.status_code == 502

@@ -22,6 +22,7 @@ Bu dosya, incelediğin kurumsal ilanların (on-prem/hibrit ML, LLM platformu, hi
 | OpenShift AI workbench'te eğitim | ✅ | `wine-wb`, accuracy 1.0 |
 | ONNX dönüşümü | ✅ | `src/export_onnx.py` (uyum 1.0) |
 | Model serving (OS4) | ✅ 30.12.2026 | `scripts/os4-serve.ps1`, `platform/openshift-ai/` — S3 (rclone) + cluster içi eğitim Job'u + MLServer `wine-sklearn`, test `predict [0, 1, 2]` ~32 ms |
+| Gateway → OpenShift AI modeli (KServe V2) | ✅ 30.12.2026 | `v2_backends` (gateway), `gateway-e2e-test-job.yaml`: Route → gateway → `wine-classifier` + `wine-sklearn`, ikisi de `[0, 1, 2]` |
 | Diğer her şey | ⏳ | aşağıdaki alıştırmalar |
 
 **OS4'ten çıkan dersler (mülakatta anlat):**
@@ -29,6 +30,8 @@ Bu dosya, incelediğin kurumsal ilanların (on-prem/hibrit ML, LLM platformu, hi
 - **OVMS ağaç modellerini çalıştıramıyor:** skl2onnx çıktısındaki `ai.onnx.ml.TreeEnsembleClassifier` operatörünün OpenVINO'da dönüşüm kuralı yok. Doğru araç, sklearn/XGBoost/LightGBM için **MLServer** runtime'ı. OVMS derin öğrenme modelleri içindir.
 - **Pickle sürüm uyumu:** Model, sunucu imajındaki scikit-learn sürümüyle (1.9.0) eğitildi. Bunun için Job'un initContainer'ı sürümü sunucu imajından okuyor.
 - **Sihirbazın arkası:** Panodaki "Deploy model" bir `ServingRuntime` (şablondan kopya) ve bir `InferenceService` oluşturuyor. Bağlantı ise etiketli bir `Secret`; KServe S3 anotasyonlarıyla aynı Secret model indirmede de kullanılabiliyor.
+- **Tek giriş noktası, farklı sunucular:** Gateway, istemcinin gönderdiği JSON listesini KServe V2 tensörüne çeviriyor. İstemci, modelin kendi FastAPI servisimizde mi yoksa OpenShift AI'da (MLServer) mı çalıştığını bilmiyor; aynı anahtar, aynı gövde, aynı yanıt biçimi. İlk ölçümde MLServer ~47 ms, wine-api ilk (soğuk) istekte ~2,3 sn (model ilk istekte yükleniyor; "warm-up" ya da başlangıçta yükleme ile düzelir).
+- **OpenShift rastgele UID:** Gateway imajı ilk denemede `Permission denied: /app/app.py` ile çöktü; dosyalar yalnızca sahibine okunabilirdi. Dockerfile'a `RUN chmod -R a+rX /app` eklendi.
 - **Sandbox sıfırlanır:** Süre dolup yeniden başlayınca proje boşaltıldı. Her şeyin script ve YAML olarak depoda olması, kurulumu dakikalar içinde geri getirdi.
 
 ## İlan 3 eşleştirmesi (hibrit OpenShift + çoklu bulut + NVIDIA GPU)
