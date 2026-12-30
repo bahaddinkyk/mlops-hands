@@ -2,6 +2,10 @@
 
 Her şey bu klasörün içine kurulur. Python, paketler, önbellekler ve deney kayıtları C: diskine yazılmaz.
 
+> **Ortamı kendin işletmek için:** [`SENARYOLAR.md`](SENARYOLAR.md) — OpenShift'te 12 uygulamalı senaryo
+> (ölçekleme, arıza, rollback, LLM yönlendirme, RAG, drift, anahtar rotasyonu, DR).
+> Diğer dokümanlar: [`YOL_HARITASI_ILAN.md`](YOL_HARITASI_ILAN.md) · [`KAPASITE_PLANI.md`](KAPASITE_PLANI.md) · [`BULUT_ESLEME.md`](BULUT_ESLEME.md)
+
 ## Kurulum (bir kez)
 PowerShell aç:
 ```powershell

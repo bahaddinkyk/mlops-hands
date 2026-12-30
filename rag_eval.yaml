@@ -1,0 +1,11 @@
+# RAG getirme degerlendirme seti (L10): soru -> cevabin bulunmasi gereken dosya
+- {q: "30 gun bitince ne yapacagiz, yeni sandbox nasil acilir", source: REHBER.md}
+- {q: "OpenShift Local nedir, kendi bilgisayarinda calisir mi", source: REHBER.md}
+- {q: "system:anonymous hatasi neden olur", source: REHBER.md}
+- {q: "storage-initializer 24Gi limit kotayi tuketti", source: YOL_HARITASI_ILAN.md}
+- {q: "OVMS TreeEnsembleClassifier agac modeli desteklemiyor", source: YOL_HARITASI_ILAN.md}
+- {q: "Huawei Ascend CANN ModelArts eslemesi", source: YOL_HARITASI_ILAN.md}
+- {q: "Seviye 0 ortami tani alistirmasi", source: EGZERSIZLER.md}
+- {q: "devre kesici arka uc coktu 502 503 Retry-After senaryosu", source: SENARYOLAR.md}
+- {q: "yeni ekip anahtari uretme ve anahtar dondurme", source: SENARYOLAR.md}
+- {q: "felaket kurtarma tatbikati RTO RPO", source: SENARYOLAR.md}

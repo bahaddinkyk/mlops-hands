@@ -1,0 +1,40 @@
+# Yuk testi (K1 / L6), uc asama:
+#   1) Route -> gateway -> model, demo-predict-key (dakikada 120 istek): cogu istek 429 alir = rate limit calisiyor
+#   2) Dogrudan wine-api Service'ine 3 dk yuk (gateway yok): CPU %70'i gecer, HPA 2 -> 5 olcekler
+#   3) LLM (qwen) kisa olcum: gecikme + token/sn
+# HPA'yi izlemek icin ayri pencerede: oc get hpa wine-api -w
+# Calistir: oc delete job load-test --ignore-not-found ; oc apply -f platform/openshift-ai/load-test-job.yaml ; oc logs -f job/load-test
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: load-test
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: load
+          image: docker.io/library/python:3.11-slim
+          env:
+            - {name: GW, value: "https://ai-gateway-rhelbt34-dev.apps.rm3.7wse.p1.openshiftapps.com"}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          command:
+            - bash
+            - -c
+            - |
+              set -e
+              export HOME=/tmp
+              python -m venv /tmp/v && . /tmp/v/bin/activate && pip install -q httpx
+              python -c "import urllib.request;open('/tmp/loadtest.py','wb').write(urllib.request.urlopen('https://raw.githubusercontent.com/bahaddinkyk/mlops-hands/main/src/loadtest.py').read())"
+              echo "=== 1) gateway uzerinden (rate limit beklenir) ==="
+              python /tmp/loadtest.py --gateway $GW --key demo-predict-key --model wine-sklearn -c 10 -d 30
+              echo "=== 2) dogrudan wine-api (HPA icin) ==="
+              python /tmp/loadtest.py --url http://wine-api:8000/predict --model wine-classifier -c 20 -d 180
+              echo "=== 3) LLM ==="
+              python /tmp/loadtest.py --gateway $GW --key demo-chat-key --model qwen -c 2 -n 6
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]

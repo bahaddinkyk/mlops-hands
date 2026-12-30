@@ -1,0 +1,39 @@
+# RAG demosu (R2 / L10): depodaki dokumanlardan soru cevaplama, LLM'e gateway uzerinden gider.
+# Calistir: oc delete job rag-demo --ignore-not-found ; oc apply -f platform/openshift-ai/rag-demo-job.yaml ; oc logs -f job/rag-demo
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rag-demo
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: rag
+          image: docker.io/library/python:3.11-slim
+          env:
+            - {name: RAG_GATEWAY, value: "https://ai-gateway-rhelbt34-dev.apps.rm3.7wse.p1.openshiftapps.com"}
+            - {name: RAG_API_KEY, value: demo-chat-key}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          command:
+            - bash
+            - -c
+            - |
+              set -e
+              export HOME=/tmp
+              python -m venv /tmp/v && . /tmp/v/bin/activate && pip install -q httpx pyyaml
+              python - <<'PYEOF'
+              import io, tarfile, urllib.request
+              d = urllib.request.urlopen("https://codeload.github.com/bahaddinkyk/mlops-hands/tar.gz/refs/heads/main").read()
+              tarfile.open(fileobj=io.BytesIO(d)).extractall("/tmp/src")
+              PYEOF
+              cd /tmp/src/mlops-hands-*
+              python src/rag.py --eval
+              python src/rag.py "Sandbox 30 gun bitince ne yapmaliyim?"
+              python src/rag.py "Devre kesici nasil calisir ve 503 ne zaman doner?"
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]

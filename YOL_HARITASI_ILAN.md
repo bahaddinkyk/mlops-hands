@@ -24,7 +24,17 @@ Bu dosya, incelediğin kurumsal ilanların (on-prem/hibrit ML, LLM platformu, hi
 | Model serving (OS4) | ✅ 30.12.2026 | `scripts/os4-serve.ps1`, `platform/openshift-ai/` — S3 (rclone) + cluster içi eğitim Job'u + MLServer `wine-sklearn`, test `predict [0, 1, 2]` ~32 ms |
 | Gateway → OpenShift AI modeli (KServe V2) | ✅ 30.12.2026 | `v2_backends` (gateway), `gateway-e2e-test-job.yaml`: Route → gateway → `wine-classifier` + `wine-sklearn`, ikisi de `[0, 1, 2]` |
 | LLM serving (L1, CPU) | ✅ 30.12.2026 | `scripts/llm-serve.ps1`, `qwen-isvc.yaml`: Qwen2.5-0.5B-Instruct, vLLM (CPU) + gateway `/v1/chat/completions`, ~12–15 token/sn, Gen AI studio'da AI asset olarak listeleniyor; Playground (Tech Preview) sohbeti sandbox'ta HTTP 500 veriyor, istek Llama Stack'e ulaşmadan panonun arka ucunda düşüyor |
-| Diğer her şey | ⏳ | aşağıdaki alıştırmalar |
+| LLM yönlendirme + önbellek + token/maliyet (L2, L5-metrik) | ✅ 31.12.2026 | `model: auto` → kısa/uzun/anahtar kelimeye göre model; `x-cache` MISS 2,6 sn → HIT 0,5 sn; `gateway_tokens_total`, `gateway_cost_usd_total`, `gateway_route_total` canlıda doğrulandı |
+| Retry + fallback (L9) | ✅ 31.12.2026 | Bağlantı hatasında jitter'lı yeniden deneme, 502/503'te yedek model (`x-gateway-fallback`), 30 gateway testi |
+| Yük testi (K1, L6) | ✅ 31.12.2026 | `src/loadtest.py`: sklearn 12,9 RPS p95 164 ms · LLM ~14 token/sn · demo anahtarında rate limit 429'u gözlendi |
+| Drift tespiti (O4) | ✅ 31.12.2026 | `src/drift.py` (PSI + KS) → `reports/drift.prom` (`model_drift_score`); simülasyonda alcohol/color_intensity/proline alarmı |
+| Veri kalitesi kapısı (D4) | ✅ 31.12.2026 | `src/validate_data.py`, `prepare_data.py` her çalıştırmada kontrol eder |
+| GPU kapasite planı (G3) | ✅ 31.12.2026 | `src/gpu_capacity.py` + `KAPASITE_PLANI.md` (MIG dilim seçimi) |
+| RAG + değerlendirme (R1, R2, L10) | ✅ 31.12.2026 | `src/rag.py` (BM25) + `rag_eval.yaml`: hit@3 = 1,0, MRR = 0,95; canlıda gateway üzerinden Qwen ile cevap + kaynak |
+| CT pipeline tanımı (C3) | 🟡 31.12.2026 | `pipelines/train_pipeline.py` → derlenmiş `train_pipeline.yaml` (kalite kapısı f1 ≥ 0,9). Sandbox'ta çalıştırmak için Pipeline server gerekli; CPU kotası Playground pod'larıyla dolu |
+| Bulut eşleme (M2) | ✅ 31.12.2026 | `BULUT_ESLEME.md` (SageMaker / Azure ML / Vertex / ModelArts + Ascend↔NVIDIA) |
+| Kendi başına işletme senaryoları | ✅ 31.12.2026 | `SENARYOLAR.md`: 12 senaryo (ölçekleme, self-healing, devre kesici, rollback, LLM, RAG, drift, anahtar rotasyonu, kota, DR) |
+| Diğer her şey | ⏳ | L3/L4 (MCP + agent), L7 canary, L8 golden path, O3 OTel, D1 Kafka, I4 bulut IaC |
 
 **OS4'ten çıkan dersler (mülakatta anlat):**
 - **MinIO artık imaj yayınlamıyor:** `quay.io/minio/minio` ve `docker.io/minio/minio` çekilemedi. Aynı servis adı ve portta `rclone serve s3` ile S3 uyumlu depo kuruldu; bağlantı ve kod değişmedi.

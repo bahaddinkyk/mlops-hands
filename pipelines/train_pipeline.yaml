@@ -1,0 +1,230 @@
+# PIPELINE DEFINITION
+# Name: wine-ct
+# Description: Veri kalitesi -> egitim -> kalite kapisi -> S3
+# Inputs:
+#    f1_threshold: float [Default: 0.9]
+#    repo_url: str [Default: 'https://codeload.github.com/bahaddinkyk/mlops-hands/tar.gz/refs/heads/main']
+#    s3_prefix: str [Default: 'wine-sklearn']
+components:
+  comp-condition-1:
+    dag:
+      tasks:
+        upload-to-s3:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-upload-to-s3
+          inputs:
+            artifacts:
+              model:
+                componentInputArtifact: pipelinechannel--train-and-evaluate-model
+            parameters:
+              prefix:
+                componentInputParameter: pipelinechannel--s3_prefix
+          taskInfo:
+            name: upload-to-s3
+    inputDefinitions:
+      artifacts:
+        pipelinechannel--train-and-evaluate-model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+      parameters:
+        pipelinechannel--f1_threshold:
+          parameterType: NUMBER_DOUBLE
+        pipelinechannel--s3_prefix:
+          parameterType: STRING
+        pipelinechannel--train-and-evaluate-Output:
+          parameterType: NUMBER_DOUBLE
+  comp-train-and-evaluate:
+    executorLabel: exec-train-and-evaluate
+    inputDefinitions:
+      parameters:
+        repo_url:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+        model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+      parameters:
+        Output:
+          parameterType: NUMBER_DOUBLE
+  comp-upload-to-s3:
+    executorLabel: exec-upload-to-s3
+    inputDefinitions:
+      artifacts:
+        model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+      parameters:
+        prefix:
+          parameterType: STRING
+deploymentSpec:
+  executors:
+    exec-train-and-evaluate:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - train_and_evaluate
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'scikit-learn==1.9.0'\
+          \ 'pandas' 'pyyaml' 'mlflow' 'joblib' 'scipy'  &&  python3 -m pip install\
+          \ --quiet --no-warn-script-location 'kfp==2.18.3' '--no-deps' 'typing-extensions>=3.7.4,<5;\
+          \ python_version<\"3.9\"' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef train_and_evaluate(repo_url: str, model: dsl.Output[dsl.Model],\
+          \ metrics: dsl.Output[dsl.Metrics]) -> float:\n    import io\n    import\
+          \ json\n    import os\n    import shutil\n    import subprocess\n    import\
+          \ tarfile\n    import urllib.request\n\n    tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen(repo_url).read())).extractall(\"\
+          /tmp/src\")\n    root = next(p for p in (os.path.join(\"/tmp/src\", d) for\
+          \ d in os.listdir(\"/tmp/src\")) if os.path.isdir(p))\n    env = {**os.environ,\
+          \ \"MLFLOW_TRACKING_URI\": \"sqlite:////tmp/mlflow.db\"}\n    for step in\
+          \ (\"src/prepare_data.py\", \"src/train.py\"):  # prepare_data veri kalitesini\
+          \ de kontrol eder\n        subprocess.run([\"python\", step], cwd=root,\
+          \ env=env, check=True)\n    m = json.load(open(os.path.join(root, \"metrics.json\"\
+          )))\n    for k, v in m.items():\n        metrics.log_metric(k, float(v))\n\
+          \    os.makedirs(model.path, exist_ok=True)\n    shutil.copy(os.path.join(root,\
+          \ \"models\", \"model.joblib\"), os.path.join(model.path, \"model.joblib\"\
+          ))\n    return float(m[\"f1_macro\"])\n\n"
+        image: python:3.11-slim
+    exec-upload-to-s3:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - upload_to_s3
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'boto3'  && \
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.18.3'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef upload_to_s3(model: dsl.Input[dsl.Model], prefix: str):\n   \
+          \ import json\n    import os\n\n    import boto3\n\n    s3 = boto3.client(\"\
+          s3\", endpoint_url=os.environ[\"AWS_S3_ENDPOINT\"], region_name=\"us-east-1\"\
+          ,\n                      aws_access_key_id=os.environ[\"AWS_ACCESS_KEY_ID\"\
+          ],\n                      aws_secret_access_key=os.environ[\"AWS_SECRET_ACCESS_KEY\"\
+          ])\n    bucket = os.environ[\"AWS_S3_BUCKET\"]\n    s3.upload_file(os.path.join(model.path,\
+          \ \"model.joblib\"), bucket, f\"{prefix}/model.joblib\")\n    settings =\
+          \ {\"name\": \"wine-sklearn\", \"implementation\": \"mlserver_sklearn.SKLearnModel\"\
+          ,\n                \"parameters\": {\"uri\": \"./model.joblib\", \"version\"\
+          : \"1\"}}\n    s3.put_object(Bucket=bucket, Key=f\"{prefix}/model-settings.json\"\
+          , Body=json.dumps(settings).encode())\n\n"
+        image: python:3.11-slim
+pipelineInfo:
+  description: Veri kalitesi -> egitim -> kalite kapisi -> S3
+  name: wine-ct
+root:
+  dag:
+    tasks:
+      condition-1:
+        componentRef:
+          name: comp-condition-1
+        dependentTasks:
+        - train-and-evaluate
+        inputs:
+          artifacts:
+            pipelinechannel--train-and-evaluate-model:
+              taskOutputArtifact:
+                outputArtifactKey: model
+                producerTask: train-and-evaluate
+          parameters:
+            pipelinechannel--f1_threshold:
+              componentInputParameter: f1_threshold
+            pipelinechannel--s3_prefix:
+              componentInputParameter: s3_prefix
+            pipelinechannel--train-and-evaluate-Output:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: train-and-evaluate
+        taskInfo:
+          name: kalite-kapisi
+        triggerPolicy:
+          condition: inputs.parameter_values['pipelinechannel--train-and-evaluate-Output']
+            >= inputs.parameter_values['pipelinechannel--f1_threshold']
+      train-and-evaluate:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-train-and-evaluate
+        inputs:
+          parameters:
+            repo_url:
+              componentInputParameter: repo_url
+        taskInfo:
+          name: train-and-evaluate
+  inputDefinitions:
+    parameters:
+      f1_threshold:
+        defaultValue: 0.9
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+      repo_url:
+        defaultValue: https://codeload.github.com/bahaddinkyk/mlops-hands/tar.gz/refs/heads/main
+        isOptional: true
+        parameterType: STRING
+      s3_prefix:
+        defaultValue: wine-sklearn
+        isOptional: true
+        parameterType: STRING
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.18.3
+---
+platforms:
+  kubernetes:
+    deploymentSpec:
+      executors:
+        exec-upload-to-s3:
+          secretAsEnv:
+          - keyToEnv:
+            - envVar: AWS_ACCESS_KEY_ID
+              secretKey: AWS_ACCESS_KEY_ID
+            - envVar: AWS_SECRET_ACCESS_KEY
+              secretKey: AWS_SECRET_ACCESS_KEY
+            - envVar: AWS_S3_ENDPOINT
+              secretKey: AWS_S3_ENDPOINT
+            - envVar: AWS_S3_BUCKET
+              secretKey: AWS_S3_BUCKET
+            optional: false
+            secretName: minio-models
+            secretNameParameter:
+              runtimeValue:
+                constant: minio-models

@@ -4,6 +4,10 @@ Bu rehber şimdiye kadar kurduğumuz her şeyi, nerede durduğunu ve **Developer
 ortamı nasıl geri kuracağını** anlatır. Kısa yol: her şey Git'te ve betiklerde; sandbox biterse
 **yeni hesap + `oc login` + tek komut = ~10 dakikada aynı yer.**
 
+> **Ortamı kendin işletmek için:** [`SENARYOLAR.md`](SENARYOLAR.md) — OpenShift'te 12 uygulamalı senaryo
+> (ölçekleme, arıza, rollback, LLM yönlendirme, RAG, drift, anahtar rotasyonu, DR).
+> Diğer dokümanlar: [`YOL_HARITASI_ILAN.md`](YOL_HARITASI_ILAN.md) · [`KAPASITE_PLANI.md`](KAPASITE_PLANI.md) · [`BULUT_ESLEME.md`](BULUT_ESLEME.md)
+
 ---
 
 ## 1. Şu anki durum (28 Kasım 2026)

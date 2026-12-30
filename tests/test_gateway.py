@@ -249,3 +249,122 @@ def test_chat_istegi_llm_zaman_asimiyla_gider(client):
     r = client.post("/v1/chat/completions", headers=CHAT, json={"model": "qwen2.5:0.5b", "messages": []})
     assert r.status_code == 200
     assert seen["timeout"]["read"] == 60
+
+
+# --------------------------------------------------------------------------- L2 / L5 / L9
+import dataclasses  # noqa: E402
+
+
+@pytest.fixture()
+def llm_client():
+    """LLM arka ucunu taklit eder; cagrilari ve gelen model adlarini kaydeder."""
+    state = {"calls": [], "down": set()}
+
+    def llm(request: httpx.Request) -> httpx.Response:
+        import json
+        body = json.loads(request.content)
+        state["calls"].append(body["model"])
+        if body["model"] in state["down"]:
+            return httpx.Response(503, json={"error": "down"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}],
+                                         "usage": {"prompt_tokens": 10, "completion_tokens": 5}})
+
+    old = gw.app.state.settings
+    gw.app.state.settings = dataclasses.replace(
+        old, llm_models={"small-m", "large-m"},
+        llm_router={"alias": "auto", "small": "small-m", "large": "large-m",
+                    "max_chars_small": 20, "large_keywords": ["analiz"]},
+        llm_fallbacks={"large-m": "small-m"}, llm_cache_ttl_s=60,
+        llm_prices={"small-m": {"input_per_1k": 1.0, "output_per_1k": 2.0}})
+    gw.app.state.cache = gw.TTLCache()
+    gw.app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(llm))
+    gw.app.state.limiter = gw.RateLimiter()
+    gw.app.state.breaker = gw.CircuitBreaker(3, 15)
+    with TestClient(gw.app) as c:
+        yield c, state
+    gw.app.state.settings = old
+    gw.app.state.http = None
+
+
+def _chat(c, content, temperature=None):
+    body = {"model": "auto", "messages": [{"role": "user", "content": content}]}
+    if temperature is not None:
+        body["temperature"] = temperature
+    return c.post("/v1/chat/completions", headers=ADMIN, json=body)
+
+
+def test_router_kisa_istemi_kucuk_modele_gonderir(llm_client):
+    c, state = llm_client
+    r = _chat(c, "merhaba")
+    assert r.status_code == 200 and r.headers["x-gateway-model"] == "small-m"
+    assert state["calls"] == ["small-m"]
+
+
+def test_router_uzun_ya_da_anahtar_kelimeli_istemi_buyuk_modele_gonderir(llm_client):
+    c, state = llm_client
+    assert _chat(c, "bu cok uzun bir istem metnidir").headers["x-gateway-model"] == "large-m"
+    assert _chat(c, "analiz et").headers["x-gateway-model"] == "large-m"
+    assert 'gateway_route_total{alias="auto",model="large-m",reason="keyword"}' in c.get("/metrics").text
+
+
+def test_buyuk_model_duserse_yedek_modele_gecer(llm_client):
+    c, state = llm_client
+    state["down"].add("large-m")
+    r = _chat(c, "analiz et")
+    assert r.status_code == 200
+    assert r.headers["x-gateway-model"] == "small-m" and r.headers["x-gateway-fallback"] == "1"
+    assert state["calls"] == ["large-m", "small-m"]
+
+
+def test_temperature_sifirsa_onbellekten_doner(llm_client):
+    c, state = llm_client
+    assert _chat(c, "selam", temperature=0).headers["x-cache"] == "MISS"
+    r = _chat(c, "selam", temperature=0)
+    assert r.headers["x-cache"] == "HIT" and r.json()["choices"][0]["message"]["content"] == "ok"
+    assert state["calls"] == ["small-m"]          # ikinci istek arka uca gitmedi
+    assert _chat(c, "selam").headers["x-cache"] == "BYPASS"  # temperature yok -> onbellek yok
+
+
+def _metric(text: str, prefix: str) -> float:
+    return sum(float(line.rsplit(" ", 1)[1]) for line in text.splitlines() if line.startswith(prefix))
+
+
+def test_token_ve_maliyet_metrikleri(llm_client):
+    c, _ = llm_client
+    out_tok = 'gateway_tokens_total{direction="output",model="small-m",tenant="platform-admin"}'
+    cost = 'gateway_cost_usd_total{model="small-m",tenant="platform-admin"}'
+    before = c.get("/metrics").text
+    _chat(c, "selam")
+    after = c.get("/metrics").text
+    assert _metric(after, out_tok) - _metric(before, out_tok) == 5
+    # 10 girdi * 1$/1K + 5 cikti * 2$/1K = 0.02 $
+    assert abs((_metric(after, cost) - _metric(before, cost)) - 0.02) < 1e-9
+
+
+def test_baglanti_hatasinda_tekrar_dener(client):
+    calls = {"n": 0}
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ConnectError("ilk deneme")
+        import json
+        return httpx.Response(200, json={"predictions": [1] * len(json.loads(request.content))})
+
+    old = gw.app.state.settings
+    gw.app.state.settings = dataclasses.replace(old, retries=1)
+    gw.app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(flaky))
+    try:
+        r = client.post("/v1/models/wine-classifier/predict", json=[ROW], headers=PREDICT)
+    finally:
+        gw.app.state.settings = old
+    assert r.status_code == 200 and calls["n"] == 2
+
+
+def test_ttl_onbellek_suresi_dolunca_bosalir():
+    clock = FakeClock()
+    cache = gw.TTLCache(clock=clock)
+    cache.set("k", 1, ttl=10)
+    assert cache.get("k") == 1
+    clock.t += 11
+    assert cache.get("k") is None

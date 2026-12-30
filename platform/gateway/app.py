@@ -11,6 +11,9 @@ Ne yapar:
                        LLM (OpenAI uyumlu, Ollama/vLLM) -> /v1/chat/completions
   * Devre kesici     : Ust uste hata veren arka uca bir sure hic gitmez, hemen 503 doner
                        (circuit breaker: kapali -> acik -> yari acik -> kapali).
+  * Dayaniklilik     : Baglanti hatasinda jitter'li tekrar deneme (retries), LLM icin yedek model.
+  * LLM yonlendirme  : "auto" takma adi isteme gore kucuk/buyuk modele gider; temperature=0
+                       isteklerde TTL'li yanit onbellegi; token ve maliyet metrikleri.
   * Gozlem           : Prometheus metrikleri (/metrics), istek kimligi (x-request-id),
                        JSON denetim kaydi (prompt icerigi yazilmaz).
 
@@ -18,11 +21,13 @@ Ayarlar ortam degiskenleriyle verilir (bkz. config.example.yaml ve README).
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import logging
 import os
+import random
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -32,6 +37,7 @@ from typing import Annotated, Any
 import httpx
 import yaml
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 
 log = logging.getLogger("gateway.audit")
@@ -45,6 +51,12 @@ UPSTREAM_ERRORS = Counter("gateway_upstream_errors_total", "Arka uc hatalari", [
 CIRCUIT_OPEN = Gauge("gateway_circuit_open", "Devre acik mi (1=acik)", ["model"])
 CIRCUIT_REJECTED = Counter("gateway_circuit_rejected_total", "Devre acikken reddedilen istekler", ["model"])
 RATE_LIMITED = Counter("gateway_rate_limited_total", "Hiz sinirina takilan istekler", ["tenant"])
+RETRIES = Counter("gateway_retries_total", "Baglanti hatasi sonrasi tekrar denemeler", ["model"])
+ROUTES = Counter("gateway_route_total", "LLM yonlendirme kararlari", ["alias", "model", "reason"])
+FALLBACKS = Counter("gateway_fallback_total", "Yedek modele gecisler", ["model", "fallback"])
+CACHE = Counter("gateway_cache_total", "LLM yanit onbellegi", ["result"])
+TOKENS = Counter("gateway_tokens_total", "LLM token kullanimi", ["tenant", "model", "direction"])
+COST = Counter("gateway_cost_usd_total", "Tahmini LLM maliyeti (USD)", ["tenant", "model"])
 
 
 # --------------------------------------------------------------------------- ayarlar
@@ -70,6 +82,11 @@ class Settings:
     circuit_failures: int = 3        # ust uste bu kadar hatada devre acilir
     circuit_cooldown_s: float = 15.0  # acik kalma suresi; sonra 1 deneme istegi gecer
     v2_backends: dict[str, dict[str, Any]] = field(default_factory=dict)  # KServe V2 arka uclari
+    retries: int = 0                 # baglanti hatasinda kac kez daha denensin (0 = kapali)
+    llm_router: dict[str, Any] | None = None   # {"alias","small","large","max_chars_small","large_keywords"}
+    llm_fallbacks: dict[str, str] = field(default_factory=dict)  # model -> yedek model
+    llm_cache_ttl_s: float = 0.0     # 0 = onbellek kapali
+    llm_prices: dict[str, dict[str, float]] = field(default_factory=dict)  # USD / 1K token
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -111,7 +128,24 @@ def load_settings() -> Settings:
         max_batch=int(raw.get("max_batch", 100)),
         circuit_failures=int((raw.get("circuit") or {}).get("failures", 3)),
         circuit_cooldown_s=float((raw.get("circuit") or {}).get("cooldown_s", 15)),
+        retries=int(os.environ.get("GATEWAY_RETRIES", raw.get("retries", 0))),
+        llm_router=_load_router(llm.get("router")),
+        llm_fallbacks=dict(llm.get("fallbacks") or {}),
+        llm_cache_ttl_s=float(llm.get("cache_ttl_s", 0)),
+        llm_prices={m: {k: float(v) for k, v in p.items()} for m, p in (llm.get("prices") or {}).items()},
     )
+
+
+def _load_router(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not raw:
+        return None
+    return {
+        "alias": raw.get("alias", "auto"),
+        "small": os.environ.get("LLM_ROUTER_SMALL", raw["small"]),
+        "large": os.environ.get("LLM_ROUTER_LARGE", raw["large"]),
+        "max_chars_small": int(raw.get("max_chars_small", 400)),
+        "large_keywords": [k.lower() for k in raw.get("large_keywords", [])],
+    }
 
 
 def hash_key(plain: str) -> str:
@@ -134,6 +168,31 @@ class RateLimiter:
             return False
         self._b[key] = (tokens - 1, now)
         return True
+
+
+class TTLCache:
+    """Kucuk, bellekte TTL'li onbellek (tek replika; coklu replikada Redis)."""
+
+    def __init__(self, max_items: int = 500, clock=time.monotonic) -> None:
+        self.max_items, self.clock = max_items, clock
+        self._d: dict[str, tuple[float, Any]] = {}
+
+    def get(self, key: str) -> Any | None:
+        item = self._d.get(key)
+        if not item:
+            return None
+        if item[0] < self.clock():
+            self._d.pop(key, None)
+            return None
+        return item[1]
+
+    def set(self, key: str, value: Any, ttl: float) -> None:
+        if len(self._d) >= self.max_items:
+            self._d.pop(next(iter(self._d)))  # en eskiyi at
+        self._d[key] = (self.clock() + ttl, value)
+
+    def clear(self) -> None:
+        self._d.clear()
 
 
 # --------------------------------------------------------------------------- devre kesici
@@ -190,6 +249,7 @@ class CircuitBreaker:
 # --------------------------------------------------------------------------- uygulama
 app = FastAPI(title="MLOps AI Gateway", version="0.1.0")
 app.state.settings = load_settings()
+app.state.cache = TTLCache()
 app.state.limiter = RateLimiter()
 app.state.breaker = CircuitBreaker(app.state.settings.circuit_failures, app.state.settings.circuit_cooldown_s)
 app.state.http = None  # testlerde MockTransport ile degistirilir
@@ -258,13 +318,24 @@ async def forward(client: httpx.AsyncClient, model: str, url: str, payload: Any,
         CIRCUIT_REJECTED.labels(model).inc()
         raise HTTPException(503, f"'{model}' gecici olarak devre disi (arka uc hata veriyor)",
                             headers={"Retry-After": str(breaker.retry_after(model))})
-    try:
-        kwargs = {"timeout": timeout} if timeout else {}
-        r = await client.post(url, json=payload, headers={"x-request-id": rid}, **kwargs)
-    except httpx.HTTPError as exc:
-        UPSTREAM_ERRORS.labels(model).inc()
-        breaker.failure(model)
-        raise HTTPException(502, f"Arka uca ulasilamadi: {type(exc).__name__}") from exc
+    kwargs = {"timeout": timeout} if timeout else {}
+    retries = app.state.settings.retries
+    for attempt in range(retries + 1):
+        try:
+            r = await client.post(url, json=payload, headers={"x-request-id": rid}, **kwargs)
+            break
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            if attempt < retries:  # sadece baglanti kurulamadiysa tekrar dene (istek hic gitmedi)
+                RETRIES.labels(model).inc()
+                await asyncio.sleep(random.uniform(0.05, 0.2) * (2 ** attempt))
+                continue
+            UPSTREAM_ERRORS.labels(model).inc()
+            breaker.failure(model)
+            raise HTTPException(502, f"Arka uca ulasilamadi: {type(exc).__name__}") from exc
+        except httpx.HTTPError as exc:
+            UPSTREAM_ERRORS.labels(model).inc()
+            breaker.failure(model)
+            raise HTTPException(502, f"Arka uca ulasilamadi: {type(exc).__name__}") from exc
     if r.status_code >= 500:
         UPSTREAM_ERRORS.labels(model).inc()
         breaker.failure(model)
@@ -310,9 +381,11 @@ def metrics():
 @app.get("/v1/models")
 def list_models(key: Key):
     s = app.state.settings
-    every = list(s.backends) + list(s.v2_backends) + sorted(s.llm_models)
+    alias = [s.llm_router["alias"]] if s.llm_router else []
+    every = list(s.backends) + list(s.v2_backends) + sorted(s.llm_models) + alias
     allowed = every if "*" in key.models else [m for m in every if m in key.models]
-    return {"data": [{"id": m, "type": "chat" if m in s.llm_models else "predict"} for m in allowed]}
+    chat_ids = s.llm_models | set(alias)
+    return {"data": [{"id": m, "type": "chat" if m in chat_ids else "predict"} for m in allowed]}
 
 
 @app.post("/v1/models/{model}/predict")
@@ -368,13 +441,81 @@ def from_v2_response(out: dict[str, Any]) -> dict[str, Any]:
 async def chat(request: Request, key: Key, client: Http):
     s = app.state.settings
     body = await request.json()
-    model = str(body.get("model", ""))
-    request.state.model = model or "-"
-    require(key, "chat", model)
+    requested = str(body.get("model", ""))
+    request.state.model = requested or "-"
+    require(key, "chat", requested)
+    model, reason = route_llm(s, body, requested)
+    if model != requested:
+        ROUTES.labels(requested, model, reason).inc()
     if not s.llm_url or model not in s.llm_models:
         raise HTTPException(404, f"LLM modeli bulunamadi: {model}")
     if body.get("stream"):
         raise HTTPException(400, "Stream bu surumde desteklenmiyor (alistirma A4)")
     body["max_tokens"] = min(int(body.get("max_tokens") or s.max_tokens_cap), s.max_tokens_cap)
-    return await forward(client, model, f"{s.llm_url.rstrip('/')}/chat/completions", body,
-                         request.state.rid, timeout=s.llm_timeout_s)
+
+    cacheable = s.llm_cache_ttl_s > 0 and float(body.get("temperature", 1)) == 0
+    ck = cache_key(model, body) if cacheable else ""
+    headers = {"x-gateway-model": model, "x-cache": "BYPASS"}
+    if cacheable:
+        hit = app.state.cache.get(ck)
+        if hit is not None:
+            CACHE.labels("hit").inc()
+            return JSONResponse(hit, headers={**headers, "x-cache": "HIT"})
+        CACHE.labels("miss").inc()
+        headers["x-cache"] = "MISS"
+
+    try:
+        out = await _llm_call(client, model, body, request.state.rid, s)
+    except HTTPException as exc:
+        fb = s.llm_fallbacks.get(model)
+        if exc.status_code not in (502, 503) or not fb or fb not in s.llm_models:
+            raise
+        FALLBACKS.labels(model, fb).inc()
+        model = fb
+        out = await _llm_call(client, model, body, request.state.rid, s)
+        headers.update({"x-gateway-model": model, "x-gateway-fallback": "1"})
+
+    record_usage(request.state.tenant, model, out, s, request.state.rid)
+    if cacheable:
+        app.state.cache.set(ck, out, s.llm_cache_ttl_s)
+    return JSONResponse(out, headers=headers)
+
+
+async def _llm_call(client: httpx.AsyncClient, model: str, body: dict[str, Any], rid: str, s: Settings):
+    payload = {**body, "model": model}
+    return await forward(client, model, f"{s.llm_url.rstrip('/')}/chat/completions", payload, rid,
+                         timeout=s.llm_timeout_s)
+
+
+def route_llm(s: Settings, body: dict[str, Any], requested: str) -> tuple[str, str]:
+    """'auto' takma adini kurala gore kucuk ya da buyuk modele cevirir (L2)."""
+    r = s.llm_router
+    if not r or requested != r["alias"]:
+        return requested, "explicit"
+    text = " ".join(str(m.get("content", "")) for m in body.get("messages", []) if isinstance(m, dict))
+    low = text.lower()
+    if any(k in low for k in r["large_keywords"]):
+        return r["large"], "keyword"
+    if len(text) > r["max_chars_small"]:
+        return r["large"], "long_prompt"
+    return r["small"], "short_prompt"
+
+
+def cache_key(model: str, body: dict[str, Any]) -> str:
+    material = {"m": model, "msgs": body.get("messages"), "max": body.get("max_tokens"),
+                "t": body.get("temperature")}
+    return hashlib.sha256(json.dumps(material, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def record_usage(tenant: str, model: str, out: Any, s: Settings, rid: str) -> None:
+    """Token ve maliyet metrikleri (L5). Prompt icerigi hicbir yere yazilmaz."""
+    usage = (out or {}).get("usage") or {} if isinstance(out, dict) else {}
+    pt, ct = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+    TOKENS.labels(tenant, model, "input").inc(pt)
+    TOKENS.labels(tenant, model, "output").inc(ct)
+    price = s.llm_prices.get(model, {})
+    cost = pt / 1000 * price.get("input_per_1k", 0.0) + ct / 1000 * price.get("output_per_1k", 0.0)
+    if cost:
+        COST.labels(tenant, model).inc(cost)
+    log.info(json.dumps({"rid": rid, "tenant": tenant, "model": model, "prompt_tokens": pt,
+                         "completion_tokens": ct, "cost_usd": round(cost, 6)}))
