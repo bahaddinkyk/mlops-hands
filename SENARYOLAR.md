@@ -12,6 +12,7 @@ Bu dosya, sandbox'ta kurulu MLOps platformunu **senin** çalıştırman, bozman,
 | OpenShift AI panosu | https://rh-ai.apps.rm3.7wse.p1.openshiftapps.com → Projects → `rhelbt34-dev` → Deployments |
 | AI Gateway (HTTPS) | https://ai-gateway-rhelbt34-dev.apps.rm3.7wse.p1.openshiftapps.com/docs |
 | Komut satırı | Konsol → sağ üst kullanıcı adı → **Copy login command** → **Display Token** → PowerShell'e yapıştır |
+| Ortam uyuyorsa | `oc get deploy` hepsi `0/0` gösteriyorsa önce `.\scripts\uyandir.ps1` (sandbox 12 saatte bir pod'ları 0'a indirir) |
 
 ```powershell
 cd C:\mlops-hands
@@ -49,6 +50,7 @@ Job üç aşamada çalışır (toplam ~5 dk):
 - **Sandbox'a özel durum:** HPA 5 pod isteyebilir ama bazıları oluşmayabilir. `oc get events --sort-by=.lastTimestamp` → `exceeded quota: compute-deploy`. Sebep: projede CPU request kotası 3 çekirdek ve Gen AI Playground pod'ları bunun çoğunu tutuyor. Bu, Senaryo 10'un canlı örneği.
 - **Bozuk durum:** HPA hedefi `<unknown>` gösteriyorsa metrics-server veriyi henüz toplamamıştır, 1–2 dakika bekle.
 - **Anlat:** Rate limit (kiracı bazında koruma) ile otomatik ölçekleme (kapasite) farklı sorunları çözer. requests/limits, HPA hedefi, scale-down stabilization, kota ile HPA çatışması.
+- **Ölçülen (31.12.2026):** 1. aşama 6.359 istekten 179'u 200, 6.180'i 429. 2. aşamada CPU %333'e çıktı, HPA 2 → 4 → 5 istedi; 5. pod `exceeded quota` ile oluşamadı (4 pod çalıştı), 48 RPS, p95 668 ms, hata %0. LLM ~15,5 token/sn.
 - **Kendi bilgisayarından:** `.venv\Scripts\python src\loadtest.py --gateway $GW --key demo-admin-key --model wine-sklearn -c 2 -d 20` (ölçülen: ~13 RPS, p95 ~165 ms).
 
 ## 3. Kendi kendini iyileştirme ve PDB
@@ -98,6 +100,7 @@ Cluster içinden çalıştırmak için: `oc apply -f platform/openshift-ai/rag-d
 - **Beklenen:** Cevap ve kullanılan kaynakların listesi (dosya > başlık).
 - **Deney:** `src/rag.py` içinde parça boyutunu (`size`) 900'den 400'e indir ve `--eval` sonucunu karşılaştır.
 - **Anlat:** Parçalama, BM25 ile getirme, sonraki adım olarak embedding + Qdrant ile hibrit arama; değerlendirme setiyle ölçmeden iyileştirme olmaz.
+- **Alıştırma (gerçek gözlem):** `rag-demo` Job'unda "Sandbox 30 gün bitince ne yapmalıyım?" sorusu "Dokümanlarda yok" cevabı aldı. BM25 bu bölümü (soru örneği burada geçtiği için) REHBER'deki asıl plandan önde getirdi. Getirme sırasını incele, `-k 5` ile daha çok parça getir ya da başlıklara ağırlık ver; `--eval` skorunun düşmediğini kontrol et.
 
 ## 8. Drift alarmı (O4)
 ```powershell
@@ -154,3 +157,4 @@ Sandbox süresi dolduğunda ya da sıfırlandığında bütün kurulum depodan g
 | Gateway 401/403 | Anahtar doğru mu, rolü ve model izni var mı? (`config.example.yaml` → keys) |
 | isvc READY=False | `oc describe isvc <ad>`, `oc logs <pod> -c kserve-container` |
 | `system:anonymous` | Token süresi doldu → yeniden `oc login` |
+| Bütün pod'lar yok, Deployment'lar `0/0` | Sandbox 12 saatte bir pod'ları uyutur (idling), hiçbir şey silinmez → `.\scripts\uyandir.ps1` |
